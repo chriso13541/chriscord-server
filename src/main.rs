@@ -22,6 +22,7 @@ mod sandbox;
 mod tarfile;
 mod search_sync;
 mod state;
+mod tls;
 mod utils;
 mod voice;
 mod roles;
@@ -52,6 +53,8 @@ COMMANDS:
     owner-key          Print the owner key (for the admin panel) and exit
     reset-owner-key    Make a new owner key, print it, and exit — the old one
                        stops working once the server restarts
+    tls-fingerprint    Print the fingerprint of this server's TLS certificate
+                       (what apps pin, and what invite links carry) and exit
     help               Show this
 
 DATA DIRECTORY:
@@ -65,6 +68,16 @@ PORT:
     --port PORT, or CHRISCORD_PORT, else 7070. Used for both chat (TCP) and
     voice (UDP). More servers on the same machine: see Hosted servers in
     the admin panel.
+
+ENCRYPTION (HTTPS):
+    On by default, on the same port, with a certificate the server makes
+    for itself (tls/ in the data directory) that apps pin. Settings, in the
+    environment or /etc/chriscord/chriscord.env:
+      CHRISCORD_TLS_CERT, CHRISCORD_TLS_KEY   your own certificate (PEM)
+      CHRISCORD_TLS=off                       a reverse proxy does TLS
+      CHRISCORD_PUBLIC_HOSTS=a.example,b      this server's names (with a proxy)
+      CHRISCORD_ALLOW_HTTP=0                  refuse plain HTTP (once apps update)
+      CHRISCORD_REQUIRE_JOIN_V2=1             refuse the old sign-in signature
 ";
 
 /// Moves into the data directory (everything the server stores uses paths
@@ -109,6 +122,17 @@ async fn main() {
     tracing_subscriber::fmt().with_ansi(std::io::stderr().is_terminal()).with_writer(std::io::stderr).init();
 
     if command.is_some() { refuse_root_in_service_dir(); }
+    // Before anything is served (and after moving into the data directory,
+    // where a made certificate lives).
+    let tls = tls::init();
+    if command.as_deref() == Some("tls-fingerprint") {
+        if tls.fingerprint.is_empty() {
+            eprintln!("TLS is off here (CHRISCORD_TLS=off): a proxy in front has the certificate.");
+            std::process::exit(1);
+        }
+        println!("{}", tls.fingerprint);
+        return;
+    }
     let pool = db::init().await.expect("Failed to initialize database");
 
     // One-off commands: answer and exit without starting the server.
@@ -322,6 +346,13 @@ async fn main() {
         .await.unwrap_or_else(|e| panic!("Failed to bind port {port}: {e}"));
 
     tracing::info!("chriscord-server listening on 0.0.0.0:{port}");
+    if tls.fingerprint.is_empty() {
+        tracing::info!("TLS off (CHRISCORD_TLS=off): plain HTTP only — put a TLS proxy in front");
+    } else {
+        tracing::info!("TLS on (X25519MLKEM768 preferred), certificate fingerprint {}{}{}", tls.fingerprint,
+            if tls.self_signed { " (made here; apps pin it)" } else { "" },
+            if tls.allow_plain { " — plain HTTP still accepted (CHRISCORD_ALLOW_HTTP=0 to refuse)" } else { "" });
+    }
     // Any other servers this one hosts.
     hosting::start_all(&state_for_shutdown).await;
     // And its plugins.
@@ -333,7 +364,7 @@ async fn main() {
     // which would otherwise hold up a restart.
     let shutdown_state = state_for_shutdown;
     tokio::select! {
-        r = axum::serve(listener, app) => { r.unwrap(); }
+        r = tls::serve(listener, app) => { r.unwrap(); }
         _ = shutdown_signal() => {
             tracing::info!("shutting down");
             let _ = shutdown_state.tx.send(serde_json::json!({ "type": "server_restarting" }).to_string());

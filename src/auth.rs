@@ -1,4 +1,4 @@
-use axum::{extract::State, http::StatusCode, Json};
+use axum::{extract::State, http::StatusCode, Extension, Json};
 use ed25519_dalek::{Signature, VerifyingKey, Verifier};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -26,6 +26,10 @@ pub struct ServerInfoResp {
     /// The largest file it takes, in MB (0 = no limit) — so the app can say
     /// a file's too big before uploading any of it.
     pub max_upload_mb:     u64,
+    /// The TLS certificate's fingerprint (tls.rs). Only for showing: an app
+    /// checks the certificate it actually got, never this.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tls_fingerprint:   Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -47,7 +51,14 @@ pub struct JoinReq {
     pub invite:     Option<String>,
     pub public_key: String,  // hex-encoded Ed25519 public key
     pub nonce:      String,  // the nonce we issued
-    pub signature:  String,  // hex-encoded Ed25519 signature of nonce bytes
+    pub signature:  String,  // hex-encoded Ed25519 signature (see sig_v)
+    /// 2: the signature is over tls::join_message(binding, nonce, public
+    /// key). Missing or 1: over the bare nonce bytes (older apps, bots).
+    #[serde(default)]
+    pub sig_v:      Option<u32>,
+    /// Which server the app thinks it's signing in to (tls.rs).
+    #[serde(default)]
+    pub binding:    Option<String>,
     /// Bots only: the certificate from the bot's maker (bots.rs). A bot
     /// always joins with it, and never with the join key or an invite.
     #[serde(default)]
@@ -92,6 +103,7 @@ pub async fn server_info(State(s): State<Arc<AppState>>) -> Json<ServerInfoResp>
         theme: Some(crate::admin::server_theme(&s.pool).await).filter(|t| !t.is_default()),
         owner: crate::admin::owner_username(&s.pool).await,
         max_upload_mb: crate::admin::upload_limit_mb(&s.pool).await,
+        tls_fingerprint: Some(crate::tls::get().fingerprint.clone()).filter(|f| !f.is_empty()),
     })
 }
 
@@ -125,6 +137,7 @@ pub async fn challenge(
 /// POST /api/join — verify the signed nonce and issue a session token.
 pub async fn join(
     State(s):   State<Arc<AppState>>,
+    conn:       Option<Extension<crate::tls::Conn>>,
     Json(body): Json<JoinReq>,
 ) -> Result<Json<JoinResp>, ApiErr> {
     // ── 1. Validate inputs ────────────────────────────────────────────────────
@@ -166,7 +179,27 @@ pub async fn join(
     let sig = Signature::from_slice(&sig_bytes)
         .map_err(|_| err(StatusCode::BAD_REQUEST, "Invalid signature length"))?;
 
-    vk.verify(&nonce_bytes, &sig)
+    // v2 signs a message that says it's a sign-in, to which server (tls.rs);
+    // v1 signed the bare nonce, which let a server get anything signed.
+    let conn = conn.map(|Extension(c)| c).unwrap_or_default();
+    let signed: Vec<u8> = match body.sig_v.unwrap_or(1) {
+        2 => {
+            let binding = body.binding.as_deref().unwrap_or("");
+            if !crate::tls::binding_ok(binding, conn) {
+                return Err(err(StatusCode::UNAUTHORIZED,
+                    "This sign-in was made for a different server (or a different certificate) — reconnect"));
+            }
+            crate::tls::join_message(binding, &body.nonce, &body.public_key)
+        }
+        1 => {
+            if !crate::tls::note_v1_join(&body.public_key) {
+                return Err(err(StatusCode::UPGRADE_REQUIRED, "This server needs an updated app to sign in"));
+            }
+            nonce_bytes
+        }
+        _ => return Err(err(StatusCode::BAD_REQUEST, "Unknown sign-in version")),
+    };
+    vk.verify(&signed, &sig)
         .map_err(|_| err(StatusCode::UNAUTHORIZED, "Signature verification failed"))?;
 
     // ── 4b. Banned keys can't join ───────────────────────────────────────────

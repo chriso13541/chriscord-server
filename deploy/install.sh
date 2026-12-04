@@ -50,7 +50,7 @@ if [ "${1:-}" != "" ]; then
   if [ -f "$DATA/chriscord.db" ]; then
     echo "$DATA already has a database; not overwriting it with the one in $OLD." >&2; exit 1
   fi
-  for f in chriscord.db chriscord.db-wal chriscord.db-shm uploads pfps server_assets; do
+  for f in chriscord.db chriscord.db-wal chriscord.db-shm uploads pfps server_assets tls; do
     [ -e "$OLD/$f" ] && cp -a "$OLD/$f" "$DATA/"
   done
   echo "Copied your data from $OLD (the originals are left where they were)."

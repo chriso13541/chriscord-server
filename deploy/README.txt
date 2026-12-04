@@ -63,6 +63,26 @@ read by anyone in the `adm`/`systemd-journal` groups). Get it with the
 `owner-key` command above whenever you need it. Running the server by hand
 in a terminal still shows it in the start-up banner, as before.
 
+## Encryption (HTTPS)
+
+The server speaks TLS on its own port, with a certificate it makes for
+itself on first start (`/var/lib/chriscord/tls/`). Apps pin that
+certificate the first time they connect, like SSH, and refuse a different
+one afterwards; invite links carry its fingerprint so even the first
+connection is checked. The key exchange is hybrid X25519 + ML-KEM-768, so
+recorded traffic can't be decrypted later by a quantum computer.
+
+| Do this | How |
+|---|---|
+| See the certificate's fingerprint | `sudo -u chriscord chriscord-server --data-dir /var/lib/chriscord tls-fingerprint` |
+| Use your own certificate | `CHRISCORD_TLS_CERT` and `CHRISCORD_TLS_KEY` in `/etc/chriscord/chriscord.env` |
+| Behind Caddy/nginx doing TLS | `CHRISCORD_TLS=off` and `CHRISCORD_PUBLIC_HOSTS=your.name` |
+| Refuse plain HTTP (once apps are updated) | `CHRISCORD_ALLOW_HTTP=0` |
+
+**Don't delete `tls/`** — a new certificate means everyone's app refuses
+the server until they choose *Forget saved certificate* in its settings.
+Back it up with the rest of the data directory.
+
 ## Backups
 
 Back up `/var/lib/chriscord`. For the database, while the server is running:
