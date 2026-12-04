@@ -29,7 +29,9 @@ pub struct ServerInfoResp {
     /// The TLS certificate's fingerprint (tls.rs). Only for showing: an app
     /// checks the certificate it actually got, never this.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub tls_fingerprint:   Option<String>,
+    pub tls_fingerprint:   Option<String>,    /// Stores and relays ML-DSA signatures (keys, boxes, call hellos,
+    /// member-list entries): apps require them only where this is true.
+    pub pq_sigs:           bool,
 }
 
 #[derive(Deserialize)]
@@ -104,6 +106,7 @@ pub async fn server_info(State(s): State<Arc<AppState>>) -> Json<ServerInfoResp>
         owner: crate::admin::owner_username(&s.pool).await,
         max_upload_mb: crate::admin::upload_limit_mb(&s.pool).await,
         tls_fingerprint: Some(crate::tls::get().fingerprint.clone()).filter(|f| !f.is_empty()),
+        pq_sigs: true,
     })
 }
 

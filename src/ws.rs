@@ -1176,9 +1176,10 @@ async fn update_voice_blocks(state: &Arc<AppState>, username: &str) {
 }
 /// True if this connection may act on the account's call: it's the owner,
 /// or nobody owns it right now.
-/// The most a voice_e2ee message may be (bytes of JSON): a call key and
-/// its signature, or one wrapped key, are a few hundred.
-const VOICE_E2EE_MAX: usize = 4096;
+/// The most a voice_e2ee message may be (bytes of JSON): a hello (call
+/// keys, their Ed25519 and ML-DSA signatures) is about 6.5 KB, a wrapped
+/// key under 2 KB.
+const VOICE_E2EE_MAX: usize = 12288;
 
 fn may_control_voice(user: &str, conn: u64) -> bool { voice_owner(user).map_or(true, |o| o == conn) }
 

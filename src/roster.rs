@@ -77,6 +77,10 @@ pub async fn init(pool: &SqlitePool) -> Result<(), sqlx::Error> {
 pub struct Sig {
     key: String,
     sig: String,
+    /// The signer's ML-DSA-65 signature over the same (base64; the app's
+    /// pqsign.go). Kept as it is: the apps check it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pq: Option<String>,
 }
 
 /// The parts of a body the server looks at (the apps check the rest).
@@ -108,6 +112,7 @@ fn check_sigs_in(context: &[u8], body: &str, sigs: &[Sig]) -> Result<Vec<String>
     msg.extend_from_slice(body.as_bytes());
     let mut keys = Vec::new();
     for s in sigs {
+        if s.pq.as_ref().map_or(false, |p| p.len() > 4416) { return Err(bad("A signature is too big")); }
         let key = s.key.to_lowercase();
         let ok = (|| {
             let pk: [u8; 32] = hex::decode(&key).ok()?.try_into().ok()?;
@@ -265,7 +270,7 @@ pub async fn sign(headers: HeaderMap, Path(id): Path<String>, State(s): State<Ar
     let mut sigs: Vec<Sig> = serde_json::from_str(&row.get::<String, _>("sigs")).unwrap_or_default();
     if !sigs.iter().any(|x| x.key.to_lowercase() == key) {
         if sigs.len() >= MAX_SIGS { return Err(bad("Too many signatures")); }
-        sigs.push(Sig { key: key.clone(), sig: sig.sig });
+        sigs.push(Sig { key: key.clone(), sig: sig.sig, pq: sig.pq });
     }
     sqlx::query("UPDATE roster_proposals SET sigs = ? WHERE op_id = ?").bind(sigs_json(&sigs)).bind(&id)
         .execute(&mut *tx).await.map_err(|_| dberr())?;
@@ -291,7 +296,7 @@ pub async fn reject(headers: HeaderMap, Path(id): Path<String>, State(s): State<
     let mut rejects: Vec<Sig> = serde_json::from_str(&row.get::<String, _>("rejects")).unwrap_or_default();
     if !rejects.iter().any(|x| x.key.to_lowercase() == key) {
         if rejects.len() >= MAX_SIGS { return Err(bad("Too many signatures")); }
-        rejects.push(Sig { key: key.clone(), sig: sig.sig });
+        rejects.push(Sig { key: key.clone(), sig: sig.sig, pq: None });
     }
     sqlx::query("UPDATE roster_proposals SET rejects = ? WHERE op_id = ?").bind(sigs_json(&rejects)).bind(&id)
         .execute(&mut *tx).await.map_err(|_| dberr())?;
@@ -345,7 +350,7 @@ mod tests {
         let body = format!(r#"{{"v":1,"id":"{}","at":1,"by":"{}","op":"start"}}"#, "a".repeat(32), key);
         let mut msg = CONTEXT.to_vec();
         msg.extend_from_slice(body.as_bytes());
-        let sig = Sig { key: key.clone(), sig: hex::encode(k.sign(&msg).to_bytes()) };
+        let sig = Sig { key: key.clone(), sig: hex::encode(k.sign(&msg).to_bytes()), pq: None };
         assert_eq!(check_sigs(&body, &[sig.clone()]).unwrap(), vec![key.clone()]);
         let h = head(&body).unwrap();
         assert_eq!((h.op.as_str(), h.by.as_str(), h.roster.as_str()), ("start", key.as_str(), ""));
