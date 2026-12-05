@@ -113,6 +113,12 @@ fn parse_args() -> Option<String> {
 
 #[tokio::main]
 async fn main() {
+    // rustls has two crypto backends built in here: ring (reqwest's) and
+    // aws-lc-rs (tls.rs's, for ML-KEM). With both, anything that sets up TLS
+    // without naming one — reqwest's link previews, WebRTC's DTLS in calls —
+    // panics unless the process picks a default first. aws-lc-rs: it's a
+    // superset, and the one with the quantum-safe key exchange.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let command = parse_args();
     // Colours only in a terminal — not in the systemd journal.
     use std::io::IsTerminal;
