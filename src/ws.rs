@@ -98,6 +98,10 @@ struct ClientMsg {
     sid:             Option<String>,
     n:               Option<u64>,
     eph:             Option<String>,
+    /// plugin_lane's first message, from a newer app: the ML-KEM-768
+    /// ciphertext for the plugin (the app's lane.go), base64.
+    #[serde(default)]
+    kem:             Option<String>,
 }
 
 pub async fn ws_handler(
@@ -211,7 +215,7 @@ async fn handle_socket(socket: WebSocket, token: String, initial_status: Option<
                             "plugin_lane" if !is_bot => {
                                 let data = cm.data.as_ref().and_then(|d| d.as_str()).unwrap_or("").to_string();
                                 if let Err(why) = crate::plugins::lane_from_member(&state, &username, cm.plugin.as_deref().unwrap_or(""),
-                                    cm.sid.as_deref().unwrap_or(""), cm.n.unwrap_or(0), cm.eph.clone(), &data).await {
+                                    cm.sid.as_deref().unwrap_or(""), cm.n.unwrap_or(0), cm.eph.clone(), cm.kem.clone(), &data).await {
                                     let notice = serde_json::json!({ "type": "plugin_reply", "plugin": cm.plugin, "content": why, "error": true });
                                     if sink.send(Message::Text(notice.to_string())).await.is_err() { break; }
                                 }

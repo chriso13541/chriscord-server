@@ -1094,11 +1094,14 @@ fn lane_ok(sid: &str, data: &str) -> bool {
 }
 
 /// A member's lane message for a plugin.
-pub async fn lane_from_member(s: &Arc<AppState>, user: &str, plugin: &str, sid: &str, n: u64, eph: Option<String>, data: &str) -> Result<(), String> {
+pub async fn lane_from_member(s: &Arc<AppState>, user: &str, plugin: &str, sid: &str, n: u64, eph: Option<String>, kem: Option<String>, data: &str) -> Result<(), String> {
     if !s.plugins.may_ask(user) {
         return Err("Slow down — that's a lot of plugin commands at once".into());
     }
-    if !lane_ok(sid, data) || eph.as_ref().map_or(false, |e| e.len() > 64) {
+    // kem: an ML-KEM-768 ciphertext (1088 bytes, 1452 in base64), only
+    // beside eph in a lane's first message.
+    if !lane_ok(sid, data) || eph.as_ref().map_or(false, |e| e.len() > 64)
+        || kem.as_ref().map_or(false, |k| k.len() > 1500 || eph.is_none()) {
         return Err("That message to the plugin was malformed".into());
     }
     let row = sqlx::query("SELECT p.manifest AS manifest, u.username AS username FROM plugins p
@@ -1113,7 +1116,7 @@ pub async fn lane_from_member(s: &Arc<AppState>, user: &str, plugin: &str, sid: 
         return Err(format!("{name} isn't running right now — try again in a moment"));
     }
     crate::ws::send_to_user(s, &bot, serde_json::json!({
-        "type": "plugin_lane", "from": user, "sid": sid, "n": n, "eph": eph, "data": data,
+        "type": "plugin_lane", "from": user, "sid": sid, "n": n, "eph": eph, "kem": kem, "data": data,
     }));
     Ok(())
 }
@@ -1140,7 +1143,7 @@ pub async fn member_list(headers: HeaderMap, State(s): State<Arc<AppState>>) -> 
     let vis = crate::access::visible_for(&s.pool, &user).await;
     let sees = |b: &str| vis.as_ref().map_or(true, |v| v.boards.contains(b));
     let rows = sqlx::query("SELECT p.id AS id, p.manifest AS manifest, p.bot_key AS bot_key, u.username AS username,
-                                   k.enc_key AS enc_key, k.sig AS enc_sig
+                                   k.enc_key AS enc_key, k.sig AS enc_sig, k.pq_key AS pq_key, k.pq_sig AS pq_sig
                             FROM plugins p LEFT JOIN users u ON u.public_key = p.bot_key
                                            LEFT JOIN user_enc_keys k ON k.public_key = p.bot_key
                             WHERE p.enabled = 1 ORDER BY p.installed_at")
@@ -1153,6 +1156,8 @@ pub async fn member_list(headers: HeaderMap, State(s): State<Arc<AppState>>) -> 
         let username: Option<String> = r.try_get("username").ok().flatten();
         let enc_key: Option<String> = r.try_get("enc_key").ok().flatten();
         let enc_sig: Option<String> = r.try_get("enc_sig").ok().flatten();
+        let pq_key: Option<String> = r.try_get("pq_key").ok().flatten();
+        let pq_sig: Option<String> = r.try_get("pq_sig").ok().flatten();
         let panel = m.panel.clone();
         out.push(serde_json::json!({
             "id": id, "name": m.name, "version": m.version, "description": m.description,
@@ -1161,6 +1166,8 @@ pub async fn member_list(headers: HeaderMap, State(s): State<Arc<AppState>>) -> 
             // signature, and (with a signed member list) that the identity
             // key is a plugin on it.
             "lanes": m.lanes, "public_key": r.get::<String, _>("bot_key"), "enc_key": enc_key, "enc_sig": enc_sig,
+            // And its ML-KEM key, for quantum-safe lanes (signed with it).
+            "pq_key": pq_key, "pq_sig": pq_sig,
             "commands": m.commands,
             "panel": panel.map(|p| serde_json::json!({ "title": if p.title.is_empty() { m.name.clone() } else { p.title }, "icon": p.icon })),
             // Its own icon file (plugin.json "icon"), if it has one.

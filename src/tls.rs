@@ -28,7 +28,9 @@
 //   - While apps update, plain HTTP still works on the same port: the first
 //     byte of a connection says which it is (0x16 starts every TLS
 //     handshake). Updated apps never fall back to it on their own. Turn it
-//     off once everyone has updated: CHRISCORD_ALLOW_HTTP=0.
+//     off once everyone has updated: CHRISCORD_ALLOW_HTTP=0. Plain HTTP
+//     from this machine itself (loopback) is always taken: it never crosses
+//     a network, and it's how the plugins this server runs connect.
 //
 // The join signature (auth.rs): an app signs
 //   "chriscord-join-v2" 0 binding 0 nonce 0 public-key
@@ -271,7 +273,7 @@ pub async fn serve(listener: TcpListener, app: Router) -> std::io::Result<()> {
         }))).into_response()
     });
     loop {
-        let (stream, _) = match listener.accept().await {
+        let (stream, peer) = match listener.accept().await {
             Ok(c) => c,
             Err(e) => {
                 // Out of file descriptors and the like: don't spin.
@@ -298,7 +300,7 @@ pub async fn serve(listener: TcpListener, app: Router) -> std::io::Result<()> {
                     tracing::debug!("tls: {:?}", g.name());
                 }
                 serve_conn(TokioIo::new(tls), app, Conn { tls: true }).await;
-            } else if allow_plain {
+            } else if allow_plain || peer.ip().is_loopback() {
                 serve_conn(TokioIo::new(stream), app, Conn { tls: false }).await;
             } else {
                 serve_conn(TokioIo::new(stream), refuse, Conn { tls: false }).await;
