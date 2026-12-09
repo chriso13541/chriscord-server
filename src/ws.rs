@@ -953,7 +953,14 @@ async fn handle_socket(socket: WebSocket, token: String, initial_status: Option<
                             if fwd { if sink.send(Message::Text(bcast)).await.is_err() { break; } }
                         }
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    // This connection fell more than the channel holds behind
+                    // (main.rs: 1024): the oldest were skipped. Whatever was in
+                    // them is gone for it — a plugin lane's app then says
+                    // "… didn't arrive" — so say so here too.
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                        tracing::warn!("ws: {username} fell behind — {n} messages skipped");
+                        continue
+                    }
                     Err(_) => break,
                 }
             }
