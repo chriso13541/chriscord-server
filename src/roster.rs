@@ -125,6 +125,19 @@ fn check_sigs_in(context: &[u8], body: &str, sigs: &[Sig]) -> Result<Vec<String>
     Ok(keys)
 }
 
+/// Every signature on a list entry has to carry its ML-DSA half too. An app
+/// from before quantum-safe signatures signs with Ed25519 alone, and apps
+/// count such a signature only until that person has signed one both ways
+/// in this list — so an entry from an outdated app could count for some
+/// apps and not others, which shows up as people "being shown a different
+/// member list". Turned away here instead, with a reason the app shows.
+fn require_pq(sigs: &[Sig]) -> Result<(), ApiErr> {
+    if sigs.iter().any(|s| s.pq.as_deref().map_or(true, str::is_empty)) {
+        return Err(bad("That change was signed by an app from before quantum-safe signatures — update chriscord and try again"));
+    }
+    Ok(())
+}
+
 /// The signed-in member: (username, identity key).
 async fn me(h: &HeaderMap, s: &AppState) -> Result<(String, String), ApiErr> {
     let token = h.get("X-Session-Token").and_then(|v| v.to_str().ok()).unwrap_or("");
@@ -205,6 +218,7 @@ pub async fn append(headers: HeaderMap, State(s): State<Arc<AppState>>, Json(b):
     let h = head(&b.body)?;
     let signers = check_sigs(&b.body, &b.sigs)?;
     if !signers.contains(&h.by) { return Err(bad("It has to be signed by whoever made it")); }
+    require_pq(&b.sigs)?;
     let owner = crate::admin::owner_username(&s.pool).await;
     let _w = WRITE.lock().await;
     // The checks, the entry and its proposal's removal: all or nothing.
@@ -238,6 +252,7 @@ pub async fn propose(headers: HeaderMap, State(s): State<Arc<AppState>>, Json(b)
     let h = head(&b.body)?;
     let signers = check_sigs(&b.body, &b.sigs)?;
     if h.by != key || !signers.contains(&key) { return Err(bad("A proposal has to be yours, and signed")); }
+    require_pq(&b.sigs)?;
     let _w = WRITE.lock().await;
     let mut tx = begin_write(&s).await?;
     let id = roster_id(&mut *tx).await?;
@@ -260,6 +275,7 @@ pub async fn propose(headers: HeaderMap, State(s): State<Arc<AppState>>, Json(b)
 pub async fn sign(headers: HeaderMap, Path(id): Path<String>, State(s): State<Arc<AppState>>, Json(sig): Json<Sig>) -> Result<Json<serde_json::Value>, ApiErr> {
     let (user, key) = me(&headers, &s).await?;
     if sig.key.to_lowercase() != key { return Err(bad("You can only add your own approval")); }
+    require_pq(std::slice::from_ref(&sig))?;
     let _w = WRITE.lock().await;
     let mut tx = begin_write(&s).await?;
     let row = sqlx::query("SELECT body, sigs FROM roster_proposals WHERE op_id = ?").bind(&id)
@@ -357,5 +373,14 @@ mod tests {
         // Changed after signing: refused.
         assert!(check_sigs(&body.replace("start", "stars"), &[sig]).is_err());
         assert!(head("{}").is_err());
+    }
+
+    #[test]
+    fn needs_both_signatures() {
+        let one = |pq: Option<&str>| Sig { key: "k".into(), sig: "s".into(), pq: pq.map(String::from) };
+        assert!(require_pq(&[one(Some("AAAA"))]).is_ok());
+        assert!(require_pq(&[one(None)]).is_err());
+        assert!(require_pq(&[one(Some(""))]).is_err());
+        assert!(require_pq(&[one(Some("AAAA")), one(None)]).is_err());
     }
 }
