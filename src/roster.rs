@@ -81,7 +81,18 @@ pub struct Sig {
     /// pqsign.go). Kept as it is: the apps check it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pq: Option<String>,
+    /// The signer's ML-DSA-65 public key (base64) and their identity key's
+    /// signature over it (hex) — so every app checks `pq` against the key
+    /// the list itself has for them. Kept as they are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pqk: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pqb: Option<String>,
 }
+
+/// What an ML-DSA-65 key binding is signed over (the app's pqIDBindMessage).
+const PQ_BIND_CONTEXT: &[u8] = b"chriscord-pqid-v1/bind\x00ed25519+mldsa65\x00";
+const PQ_KEY_LEN: usize = 1952;
 
 /// The parts of a body the server looks at (the apps check the rest).
 struct Head {
@@ -113,6 +124,9 @@ fn check_sigs_in(context: &[u8], body: &str, sigs: &[Sig]) -> Result<Vec<String>
     let mut keys = Vec::new();
     for s in sigs {
         if s.pq.as_ref().map_or(false, |p| p.len() > 4416) { return Err(bad("A signature is too big")); }
+        if s.pqk.as_ref().map_or(false, |p| p.len() > 2604) || s.pqb.as_ref().map_or(false, |p| p.len() > 128) {
+            return Err(bad("A signature is too big"));
+        }
         let key = s.key.to_lowercase();
         let ok = (|| {
             let pk: [u8; 32] = hex::decode(&key).ok()?.try_into().ok()?;
@@ -131,11 +145,37 @@ fn check_sigs_in(context: &[u8], body: &str, sigs: &[Sig]) -> Result<Vec<String>
 /// in this list — so an entry from an outdated app could count for some
 /// apps and not others, which shows up as people "being shown a different
 /// member list". Turned away here instead, with a reason the app shows.
-fn require_pq(sigs: &[Sig]) -> Result<(), ApiErr> {
+///
+/// With CHRISCORD_REQUIRE_JOIN_V2 (the old sign-in refused, so every app
+/// here is a current one), each signature also has to carry the signer's
+/// ML-DSA key, bound to their identity key — what a quantum-safe-only list
+/// (the apps' opPQOnly, which their owner's app puts in on such a server)
+/// counts. The apps check the ML-DSA signature itself.
+fn require_pq(sigs: &[Sig]) -> Result<(), ApiErr> { require_pq_with(sigs, crate::tls::get().require_v2) }
+
+fn require_pq_with(sigs: &[Sig], with_key: bool) -> Result<(), ApiErr> {
     if sigs.iter().any(|s| s.pq.as_deref().map_or(true, str::is_empty)) {
         return Err(bad("That change was signed by an app from before quantum-safe signatures — update chriscord and try again"));
     }
+    if with_key && !sigs.iter().all(pq_key_bound) {
+        return Err(bad("This server takes member list changes signed with a quantum-safe key only — update chriscord and try again"));
+    }
     Ok(())
+}
+
+/// Whether s carries an ML-DSA key its identity key signed as its own.
+fn pq_key_bound(s: &Sig) -> bool {
+    use base64::Engine;
+    (|| {
+        let pk: [u8; 32] = hex::decode(&s.key.to_lowercase()).ok()?.try_into().ok()?;
+        let mldsa = base64::engine::general_purpose::STANDARD.decode(s.pqk.as_deref()?).ok()?;
+        if mldsa.len() != PQ_KEY_LEN { return None; }
+        let bind: [u8; 64] = hex::decode(s.pqb.as_deref()?).ok()?.try_into().ok()?;
+        let mut msg = PQ_BIND_CONTEXT.to_vec();
+        msg.extend_from_slice(&pk);
+        msg.extend_from_slice(&mldsa);
+        VerifyingKey::from_bytes(&pk).ok()?.verify(&msg, &Signature::from_bytes(&bind)).ok()
+    })().is_some()
 }
 
 /// The signed-in member: (username, identity key).
@@ -286,7 +326,7 @@ pub async fn sign(headers: HeaderMap, Path(id): Path<String>, State(s): State<Ar
     let mut sigs: Vec<Sig> = serde_json::from_str(&row.get::<String, _>("sigs")).unwrap_or_default();
     if !sigs.iter().any(|x| x.key.to_lowercase() == key) {
         if sigs.len() >= MAX_SIGS { return Err(bad("Too many signatures")); }
-        sigs.push(Sig { key: key.clone(), sig: sig.sig, pq: sig.pq });
+        sigs.push(Sig { key: key.clone(), sig: sig.sig, pq: sig.pq, pqk: sig.pqk, pqb: sig.pqb });
     }
     sqlx::query("UPDATE roster_proposals SET sigs = ? WHERE op_id = ?").bind(sigs_json(&sigs)).bind(&id)
         .execute(&mut *tx).await.map_err(|_| dberr())?;
@@ -312,7 +352,7 @@ pub async fn reject(headers: HeaderMap, Path(id): Path<String>, State(s): State<
     let mut rejects: Vec<Sig> = serde_json::from_str(&row.get::<String, _>("rejects")).unwrap_or_default();
     if !rejects.iter().any(|x| x.key.to_lowercase() == key) {
         if rejects.len() >= MAX_SIGS { return Err(bad("Too many signatures")); }
-        rejects.push(Sig { key: key.clone(), sig: sig.sig, pq: None });
+        rejects.push(Sig { key: key.clone(), sig: sig.sig, pq: None, pqk: None, pqb: None });
     }
     sqlx::query("UPDATE roster_proposals SET rejects = ? WHERE op_id = ?").bind(sigs_json(&rejects)).bind(&id)
         .execute(&mut *tx).await.map_err(|_| dberr())?;
@@ -366,7 +406,7 @@ mod tests {
         let body = format!(r#"{{"v":1,"id":"{}","at":1,"by":"{}","op":"start"}}"#, "a".repeat(32), key);
         let mut msg = CONTEXT.to_vec();
         msg.extend_from_slice(body.as_bytes());
-        let sig = Sig { key: key.clone(), sig: hex::encode(k.sign(&msg).to_bytes()), pq: None };
+        let sig = Sig { key: key.clone(), sig: hex::encode(k.sign(&msg).to_bytes()), pq: None, pqk: None, pqb: None };
         assert_eq!(check_sigs(&body, &[sig.clone()]).unwrap(), vec![key.clone()]);
         let h = head(&body).unwrap();
         assert_eq!((h.op.as_str(), h.by.as_str(), h.roster.as_str()), ("start", key.as_str(), ""));
@@ -377,10 +417,31 @@ mod tests {
 
     #[test]
     fn needs_both_signatures() {
-        let one = |pq: Option<&str>| Sig { key: "k".into(), sig: "s".into(), pq: pq.map(String::from) };
-        assert!(require_pq(&[one(Some("AAAA"))]).is_ok());
-        assert!(require_pq(&[one(None)]).is_err());
-        assert!(require_pq(&[one(Some(""))]).is_err());
-        assert!(require_pq(&[one(Some("AAAA")), one(None)]).is_err());
+        let one = |pq: Option<&str>| Sig { key: "k".into(), sig: "s".into(), pq: pq.map(String::from), pqk: None, pqb: None };
+        assert!(require_pq_with(&[one(Some("AAAA"))], false).is_ok());
+        assert!(require_pq_with(&[one(None)], false).is_err());
+        assert!(require_pq_with(&[one(Some(""))], false).is_err());
+        assert!(require_pq_with(&[one(Some("AAAA")), one(None)], false).is_err());
+        // Join v2: the ML-DSA key has to come too, bound to the identity key.
+        assert!(require_pq_with(&[one(Some("AAAA"))], true).is_err());
+    }
+
+    #[test]
+    fn pq_key_binding() {
+        use base64::Engine;
+        let k = SigningKey::from_bytes(&[5u8; 32]);
+        let key = hex::encode(k.verifying_key().to_bytes());
+        let mldsa = vec![7u8; PQ_KEY_LEN];
+        let mut msg = PQ_BIND_CONTEXT.to_vec();
+        msg.extend_from_slice(&k.verifying_key().to_bytes());
+        msg.extend_from_slice(&mldsa);
+        let good = Sig { key: key.clone(), sig: String::new(), pq: Some("AAAA".into()),
+            pqk: Some(base64::engine::general_purpose::STANDARD.encode(&mldsa)),
+            pqb: Some(hex::encode(k.sign(&msg).to_bytes())) };
+        assert!(pq_key_bound(&good));
+        assert!(require_pq_with(&[good.clone()], true).is_ok());
+        let mut other = good.clone();
+        other.pqk = Some(base64::engine::general_purpose::STANDARD.encode(vec![8u8; PQ_KEY_LEN]));
+        assert!(!pq_key_bound(&other));
     }
 }

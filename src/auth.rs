@@ -32,6 +32,10 @@ pub struct ServerInfoResp {
     pub tls_fingerprint:   Option<String>,    /// Stores and relays ML-DSA signatures (keys, boxes, call hellos,
     /// member-list entries): apps require them only where this is true.
     pub pq_sigs:           bool,
+    /// It refuses the old sign-in (CHRISCORD_REQUIRE_JOIN_V2): every app
+    /// here is current, so the owner's app makes its member list
+    /// quantum-safe only (the apps' roster.go: opPQOnly).
+    pub require_join_v2:   bool,
 }
 
 #[derive(Deserialize)]
@@ -107,6 +111,7 @@ pub async fn server_info(State(s): State<Arc<AppState>>) -> Json<ServerInfoResp>
         max_upload_mb: crate::admin::upload_limit_mb(&s.pool).await,
         tls_fingerprint: Some(crate::tls::get().fingerprint.clone()).filter(|f| !f.is_empty()),
         pq_sigs: true,
+        require_join_v2: crate::tls::get().require_v2,
     })
 }
 
