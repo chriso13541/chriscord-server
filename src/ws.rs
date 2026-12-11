@@ -130,6 +130,8 @@ async fn handle_socket(socket: WebSocket, token: String, initial_status: Option<
     let plugin_id = if is_bot { crate::plugins::id_of_user(&state.pool, &username).await } else { None };
     // Where this account's picture/banner/bio are stored (by public key).
     let user_key = crate::pfp::storage_key_for(&state.pool, &username).await.unwrap_or_default();
+    // Their public key, for voice_state's "keys" (broadcast_voice_state).
+    if !user_key.is_empty() { voice_keys().lock().unwrap().insert(username.clone(), user_key.clone()); }
     // Which channels this member can see (None = all). Worked out again
     // whenever channels or roles change (see the forwarding below), and used
     // to keep private channels' messages and voice activity from them.
@@ -1244,11 +1246,29 @@ fn broadcast_voice_state(state: &Arc<AppState>) {
             deaf.into_iter().filter(|u| voice.contains_key(u)).collect(),
         )
     };
+    // Each person in a call's public key (username → key), so apps can tell
+    // who's who by key rather than by name: a name is only unique on one
+    // server, a key everywhere. Older apps ignore it.
+    let keys: serde_json::Map<String, serde_json::Value> = {
+        let known = voice_keys().lock().unwrap();
+        channels.values().chain(reconnecting.values()).flatten()
+            .filter_map(|u| known.get(u).map(|k| (u.clone(), serde_json::Value::String(k.clone()))))
+            .collect()
+    };
     let _ = state.tx.send(serde_json::json!({
         "type": "voice_state", "channels": channels, "reconnecting": reconnecting, "mute_states": mute_states,
         "video_on": video, "screen_on": screens, "screen_window": screen_window,
         "server_muted": server_muted, "server_deafened": server_deafened,
+        "keys": keys,
     }).to_string());
+}
+
+/// username → public key, for everyone who's connected since the server
+/// started (a username here never changes: it's the name a key first
+/// joined with). Filled as people connect (handle_socket).
+fn voice_keys() -> &'static std::sync::Mutex<std::collections::HashMap<String, String>> {
+    static K: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, String>>> = std::sync::OnceLock::new();
+    K.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
 /// Sends everyone the member list: who's online (invisible people are
