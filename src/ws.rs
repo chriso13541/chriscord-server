@@ -702,7 +702,13 @@ async fn handle_socket(socket: WebSocket, token: String, initial_status: Option<
                             // person's app says so inside, and everyone's app hides
                             // them). Nothing about it is logged.
                             "presence" => {
-                                let Some(blob) = cm.blob.filter(|b| b.len() <= MAX_PRESENCE_BLOB && b.starts_with("e2ee:1:")) else { continue };
+                                let Some(blob) = cm.blob.filter(|b| b.starts_with("e2ee:1:")) else { continue };
+                                if blob.len() > MAX_PRESENCE_BLOB {
+                                    // Said out loud: a status that's too big used to vanish
+                                    // without a trace (the iOS app's, for a while).
+                                    tracing::warn!("ws: status from {username} dropped — {} chars, over {MAX_PRESENCE_BLOB}", blob.len());
+                                    continue;
+                                }
                                 // A readable status from before (or from the address it
                                 // connected with) no longer applies.
                                 state.presence.lock().unwrap().remove(&username);
