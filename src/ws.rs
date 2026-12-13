@@ -648,11 +648,12 @@ async fn handle_socket(socket: WebSocket, token: String, initial_status: Option<
                             "pfp_info" => {
                                 // The client reports the Unix timestamp of when its own
                                 // picture last changed (0 means it has none at all) —
-                                // ask it to upload only if what we have cached, if
-                                // anything, doesn't match. A matching timestamp means
-                                // our cache is already current, so there's nothing to do.
+                                // ask it to upload only if that's newer than what we
+                                // have cached (or we have nothing). An older one is a
+                                // device that hasn't caught up with a change made on
+                                // another: asking it would put the old picture back.
                                 if let Some(updated_at) = cm.pfp_updated_at {
-                                    if updated_at > 0 && !user_key.is_empty() && crate::pfp::cached_timestamp(&user_key) != Some(updated_at) {
+                                    if updated_at > 0 && !user_key.is_empty() && crate::pfp::cached_timestamp(&user_key).map_or(true, |t| updated_at > t) {
                                         send_to_user(&state, &username, serde_json::json!({
                                             "type": "pfp_request",
                                         }));
@@ -662,6 +663,11 @@ async fn handle_socket(socket: WebSocket, token: String, initial_status: Option<
                             "pfp_upload" => {
                                 if let (Some(data), Some(updated_at)) = (cm.pfp_data, cm.pfp_updated_at) {
                                     use base64::Engine as _;
+                                    // Not older than what's here (see pfp_info).
+                                    if crate::pfp::cached_timestamp(&user_key).is_some_and(|t| updated_at < t) {
+                                        tracing::info!("voice: ignored an older pfp from {username}");
+                                        continue;
+                                    }
                                     tracing::info!("voice: pfp_upload from {username}: {} base64 chars", data.len());
                                     if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&data) {
                                         tracing::info!("voice: pfp_upload from {username}: decoded to {} bytes", bytes.len());
@@ -814,8 +820,9 @@ async fn handle_socket(socket: WebSocket, token: String, initial_status: Option<
                             }
                             // Profile (bio + banner) sync — same handshake as the pfp above.
                             "profile_info" => {
+                                // Only a newer card than ours, as with pfp_info.
                                 if let Some(updated_at) = cm.profile_updated_at {
-                                    if updated_at > 0 && !user_key.is_empty() && crate::profile::cached_timestamp(&user_key) != Some(updated_at) {
+                                    if updated_at > 0 && !user_key.is_empty() && crate::profile::cached_timestamp(&user_key).map_or(true, |t| updated_at > t) {
                                         send_to_user(&state, &username, serde_json::json!({ "type": "profile_request" }));
                                     }
                                 }
@@ -823,6 +830,10 @@ async fn handle_socket(socket: WebSocket, token: String, initial_status: Option<
                             "profile_upload" => {
                                 if let Some(updated_at) = cm.profile_updated_at {
                                     use base64::Engine as _;
+                                    if crate::profile::cached_timestamp(&user_key).is_some_and(|t| updated_at < t) {
+                                        tracing::info!("profile: ignored an older card from {username}");
+                                        continue;
+                                    }
                                     let banner = match cm.banner_data.as_deref() {
                                         Some(b) if !b.is_empty() => match base64::engine::general_purpose::STANDARD.decode(b) {
                                             Ok(bytes) => Some(bytes),
