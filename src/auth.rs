@@ -36,6 +36,9 @@ pub struct ServerInfoResp {
     /// here is current, so the owner's app makes its member list
     /// quantum-safe only (the apps' roster.go: opPQOnly).
     pub require_join_v2:   bool,
+    /// Which program and commit this is (build_info.rs), for the server
+    /// info card's version check.
+    pub build:             crate::build_info::BuildInfo,
 }
 
 #[derive(Deserialize)]
@@ -112,6 +115,7 @@ pub async fn server_info(State(s): State<Arc<AppState>>) -> Json<ServerInfoResp>
         tls_fingerprint: Some(crate::tls::get().fingerprint.clone()).filter(|f| !f.is_empty()),
         pq_sigs: true,
         require_join_v2: crate::tls::get().require_v2,
+        build: crate::build_info::get(),
     })
 }
 

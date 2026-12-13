@@ -125,7 +125,7 @@ pub struct AccessReq {
     pub role_ids: Vec<String>,
 }
 
-async fn set_access(s: &AppState, table: &str, id: &str, b: &AccessReq) -> Result<(), ApiErr> {
+pub(crate) async fn set_access(s: &AppState, table: &str, id: &str, b: &AccessReq) -> Result<(), ApiErr> {
     let dberr = || (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "DB error" })));
     let sql = format!("UPDATE {table} SET is_private = ? WHERE id = ?"); // table is one of two fixed names
     let n = sqlx::query(&sql).bind(b.private as i64).bind(id).execute(&s.pool).await.map_err(|_| dberr())?.rows_affected();

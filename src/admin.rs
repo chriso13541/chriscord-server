@@ -29,6 +29,8 @@ pub struct AdminInfo {
     pub join_channel:      String,
     /// The most bots the server takes (bots.rs).
     pub bot_cap:           i64,
+    /// Which commit this server was built from (build_info.rs).
+    pub build:             crate::build_info::BuildInfo,
 }
 
 #[derive(Deserialize)]
@@ -81,7 +83,7 @@ pub async fn banner_updated_at(pool: &sqlx::SqlitePool) -> i64 {
 }
 
 /// Tells every connected client to refetch the server's name/banner/etc.
-fn broadcast_server_updated(s: &AppState) {
+pub(crate) fn broadcast_server_updated(s: &AppState) {
     let _ = s.tx.send(serde_json::json!({ "type": "server_updated" }).to_string());
 }
 
@@ -98,7 +100,7 @@ pub struct CreateBoardReq {
     pub name:    String,
 }
 
-type ApiErr = (StatusCode, Json<serde_json::Value>);
+pub(crate) type ApiErr = (StatusCode, Json<serde_json::Value>);
 
 fn unauth() -> ApiErr {
     (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "error": "Invalid owner key" })))
@@ -161,6 +163,7 @@ pub async fn get_admin_info(
         icon_updated_at: icon_updated_at(&s.pool).await,
         join_channel: db::get_config(&s.pool, "join_channel").await.unwrap_or(None).unwrap_or_default(),
         bot_cap: crate::bots::cap(&s.pool).await,
+        build: crate::build_info::get(),
     }))
 }
 
@@ -172,23 +175,11 @@ pub async fn update_settings(
 ) -> Result<Json<serde_json::Value>, ApiErr> {
     check_owner(&headers, &s)?;
 
-    if let Some(name) = body.server_name {
-        let name = name.trim().to_string();
-        if !name.is_empty() {
-            db::set_config(&s.pool, "server_name", &name).await.map_err(|_| dberr())?;
-        }
-    }
+    apply_public_settings(&s, body.server_name.as_deref(), body.description.as_deref(), body.join_channel.as_deref()).await?;
     if let Some(key) = body.server_key {
         db::set_config(&s.pool, "server_key", &key.trim().to_string())
             .await
             .map_err(|_| dberr())?;
-    }
-    if let Some(desc) = body.description {
-        let desc = desc.trim();
-        if desc.chars().count() > MAX_DESCRIPTION_CHARS {
-            return Err(bad(&format!("Description is limited to {MAX_DESCRIPTION_CHARS} characters")));
-        }
-        db::set_config(&s.pool, "server_description", desc).await.map_err(|_| dberr())?;
     }
     if let Some(mb) = body.max_upload_mb {
         if !(MIN_UPLOAD_MB..=MAX_UPLOAD_MB).contains(&mb) {
@@ -202,12 +193,40 @@ pub async fn update_settings(
         }
         db::set_config(&s.pool, "bot_cap", &cap.to_string()).await.map_err(|_| dberr())?;
     }
-    if let Some(ch) = body.join_channel.as_deref().map(str::trim) {
-        db::set_config(&s.pool, "join_channel", ch).await.map_err(|_| dberr())?;
-    }
     broadcast_server_updated(&s);
 
     Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+pub const MAX_SERVER_NAME_CHARS: usize = 64;
+
+/// The settings members with Manage Server can change too (manage.rs):
+/// name, description and where join messages go. Checked before anything
+/// is saved, so a bad value changes nothing. The caller broadcasts.
+pub(crate) async fn apply_public_settings(
+    s: &AppState,
+    name: Option<&str>,
+    description: Option<&str>,
+    join_channel: Option<&str>,
+) -> Result<(), ApiErr> {
+    let name = name.map(str::trim).filter(|n| !n.is_empty());
+    if name.is_some_and(|n| n.chars().count() > MAX_SERVER_NAME_CHARS) {
+        return Err(bad(&format!("The server name is limited to {MAX_SERVER_NAME_CHARS} characters")));
+    }
+    let description = description.map(str::trim);
+    if description.is_some_and(|d| d.chars().count() > MAX_DESCRIPTION_CHARS) {
+        return Err(bad(&format!("Description is limited to {MAX_DESCRIPTION_CHARS} characters")));
+    }
+    let join_channel = join_channel.map(str::trim);
+    if let Some(ch) = join_channel.filter(|c| !c.is_empty() && *c != "off") {
+        let text = sqlx::query("SELECT 1 FROM boards b JOIN rooms r ON r.id = b.room_id WHERE b.id = ? AND r.room_type = 'text'")
+            .bind(ch).fetch_optional(&s.pool).await.map_err(|_| dberr())?.is_some();
+        if !text { return Err(bad("Join messages have to go to a text channel")); }
+    }
+    if let Some(n) = name { db::set_config(&s.pool, "server_name", n).await.map_err(|_| dberr())?; }
+    if let Some(d) = description { db::set_config(&s.pool, "server_description", d).await.map_err(|_| dberr())?; }
+    if let Some(c) = join_channel { db::set_config(&s.pool, "join_channel", c).await.map_err(|_| dberr())?; }
+    Ok(())
 }
 
 /// POST /api/admin/rooms — create a new room.
@@ -217,37 +236,85 @@ pub async fn create_room(
     Json(body): Json<CreateRoomReq>,
 ) -> Result<Json<serde_json::Value>, ApiErr> {
     check_owner(&headers, &s)?;
+    let (id, name, room_type) = new_room(&s, &body.name, body.room_type.as_deref(), body.is_private.unwrap_or(false), &[]).await?;
+    Ok(Json(serde_json::json!({ "id": id, "name": name, "room_type": room_type })))
+}
 
-    let name = body.name.trim().to_string();
-    if name.is_empty() {
-        return Err(bad("Room name is required"));
+pub const MAX_CHANNEL_NAME_CHARS: usize = 64;
+
+pub(crate) fn clean_channel_name(name: &str, what: &str) -> Result<String, ApiErr> {
+    let name = name.trim();
+    if name.is_empty() { return Err(bad(&format!("{what} name is required"))); }
+    if name.chars().count() > MAX_CHANNEL_NAME_CHARS {
+        return Err(bad(&format!("{what} names are limited to {MAX_CHANNEL_NAME_CHARS} characters")));
     }
-    let room_type = match body.room_type.as_deref() {
+    Ok(name.to_string())
+}
+
+/// Makes a category (shared with manage.rs). Private with `role_ids`: only
+/// those roles (and Administrators) see it.
+pub(crate) async fn new_room(
+    s: &AppState, name: &str, room_type: Option<&str>, is_private: bool, role_ids: &[String],
+) -> Result<(String, String, &'static str), ApiErr> {
+    let name = clean_channel_name(name, "Category")?;
+    let room_type = match room_type {
         None | Some("text")  => "text",
         Some("voice")        => "voice",
         Some(_)              => return Err(bad("room_type must be 'text' or 'voice'")),
     };
 
     let id         = uuid::Uuid::now_v7().to_string();
-    let is_private = body.is_private.unwrap_or(false) as i64;
     let now        = chrono::Utc::now().to_rfc3339();
+    let mut tx     = s.pool.begin().await.map_err(|_| dberr())?;
 
     sqlx::query(
         "INSERT INTO rooms (id, name, is_private, room_type, created_at, position) VALUES (?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&name)
-    .bind(is_private)
+    .bind(is_private as i64)
     .bind(room_type)
     .bind(&now)
     .bind(crate::layout::next_room_position(&s.pool).await)
-    .execute(&s.pool)
+    .execute(&mut *tx)
     .await
     .map_err(|_| dberr())?;
+    for rid in role_ids.iter().filter(|_| is_private) {
+        sqlx::query("INSERT OR IGNORE INTO channel_roles (target_id, role_id) VALUES (?, ?)")
+            .bind(&id).bind(rid).execute(&mut *tx).await.map_err(|_| dberr())?;
+    }
+    tx.commit().await.map_err(|_| dberr())?;
 
     let _ = s.tx.send(serde_json::json!({ "type": "rooms_updated" }).to_string());
+    Ok((id, name, room_type))
+}
 
-    Ok(Json(serde_json::json!({ "id": id, "name": name, "room_type": room_type })))
+#[derive(Deserialize)]
+pub struct RenameReq { pub name: String }
+
+/// PATCH /api/admin/rooms/:id {name} — rename a category.
+pub async fn rename_room(headers: HeaderMap, Path(id): Path<String>, State(s): State<Arc<AppState>>, Json(b): Json<RenameReq>) -> Result<Json<serde_json::Value>, ApiErr> {
+    check_owner(&headers, &s)?;
+    set_name(&s, "rooms", &id, &b.name).await?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+/// PATCH /api/admin/boards/:id {name} — rename a channel.
+pub async fn rename_board(headers: HeaderMap, Path(id): Path<String>, State(s): State<Arc<AppState>>, Json(b): Json<RenameReq>) -> Result<Json<serde_json::Value>, ApiErr> {
+    check_owner(&headers, &s)?;
+    set_name(&s, "boards", &id, &b.name).await?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+/// Renames a category ("rooms") or channel ("boards") — shared with manage.rs.
+pub(crate) async fn set_name(s: &AppState, table: &str, id: &str, name: &str) -> Result<(), ApiErr> {
+    let (table, what) = match table { "rooms" => ("rooms", "Category"), _ => ("boards", "Channel") };
+    let name = clean_channel_name(name, what)?;
+    let sql = format!("UPDATE {table} SET name = ? WHERE id = ?"); // one of two fixed names
+    let n = sqlx::query(&sql).bind(&name).bind(id).execute(&s.pool).await.map_err(|_| dberr())?.rows_affected();
+    if n == 0 { return Err((StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": format!("{what} not found") })))); }
+    let _ = s.tx.send(serde_json::json!({ "type": "rooms_updated" }).to_string());
+    Ok(())
 }
 
 /// GET /api/admin/rooms — list all rooms, authenticated by owner key.
@@ -285,7 +352,13 @@ pub async fn delete_room(
     State(s): State<Arc<AppState>>,
 ) -> Result<Json<serde_json::Value>, ApiErr> {
     check_owner(&headers, &s)?;
+    remove_room(&s, &id).await?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
 
+/// Deletes a category, its channels and their messages (shared with manage.rs).
+pub(crate) async fn remove_room(s: &AppState, id: &str) -> Result<(), ApiErr> {
+    let id = id.to_string();
     // Get all board IDs for this room so we can delete their messages
     let board_ids: Vec<String> = sqlx::query("SELECT id FROM boards WHERE room_id = ?")
         .bind(&id)
@@ -302,10 +375,13 @@ pub async fn delete_room(
     }
     sqlx::query("DELETE FROM boards WHERE room_id = ?").bind(&id).execute(&s.pool).await.ok();
     sqlx::query("DELETE FROM rooms WHERE id = ?").bind(&id).execute(&s.pool).await.ok();
+    // (Its own and its channels' role lists go too.)
+    for target in board_ids.iter().chain(std::iter::once(&id)) {
+        sqlx::query("DELETE FROM channel_roles WHERE target_id = ?").bind(target).execute(&s.pool).await.ok();
+    }
 
     let _ = s.tx.send(serde_json::json!({ "type": "rooms_updated" }).to_string());
-
-    Ok(Json(serde_json::json!({ "ok": true })))
+    Ok(())
 }
 
 /// POST /api/admin/boards — create a board inside a room.
@@ -315,15 +391,19 @@ pub async fn create_board(
     Json(body): Json<CreateBoardReq>,
 ) -> Result<Json<serde_json::Value>, ApiErr> {
     check_owner(&headers, &s)?;
+    let (id, name) = new_board(&s, &body.room_id, &body.name, false, &[]).await?;
+    Ok(Json(serde_json::json!({ "id": id, "name": name })))
+}
 
-    let name = body.name.trim().to_string();
-    if name.is_empty() {
-        return Err(bad("Board name is required"));
-    }
+/// Makes a channel in a category (shared with manage.rs).
+pub(crate) async fn new_board(
+    s: &AppState, room_id: &str, name: &str, is_private: bool, role_ids: &[String],
+) -> Result<(String, String), ApiErr> {
+    let name = clean_channel_name(name, "Channel")?;
 
     // Verify the room exists
     let exists = sqlx::query("SELECT 1 FROM rooms WHERE id = ?")
-        .bind(&body.room_id)
+        .bind(room_id)
         .fetch_optional(&s.pool)
         .await
         .map_err(|_| dberr())?
@@ -335,22 +415,28 @@ pub async fn create_board(
 
     let id  = uuid::Uuid::now_v7().to_string();
     let now = chrono::Utc::now().to_rfc3339();
+    let mut tx = s.pool.begin().await.map_err(|_| dberr())?;
 
     sqlx::query(
-        "INSERT INTO boards (id, room_id, name, created_at, position) VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO boards (id, room_id, name, created_at, position, is_private) VALUES (?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
-    .bind(&body.room_id)
+    .bind(room_id)
     .bind(&name)
     .bind(&now)
-    .bind(crate::layout::next_board_position(&s.pool, &body.room_id).await)
-    .execute(&s.pool)
+    .bind(crate::layout::next_board_position(&s.pool, room_id).await)
+    .bind(is_private as i64)
+    .execute(&mut *tx)
     .await
     .map_err(|_| dberr())?;
+    for rid in role_ids.iter().filter(|_| is_private) {
+        sqlx::query("INSERT OR IGNORE INTO channel_roles (target_id, role_id) VALUES (?, ?)")
+            .bind(&id).bind(rid).execute(&mut *tx).await.map_err(|_| dberr())?;
+    }
+    tx.commit().await.map_err(|_| dberr())?;
 
     let _ = s.tx.send(serde_json::json!({ "type": "rooms_updated" }).to_string());
-
-    Ok(Json(serde_json::json!({ "id": id, "name": name })))
+    Ok((id, name))
 }
 
 /// DELETE /api/admin/boards/:id — delete a board and its messages.
@@ -360,14 +446,18 @@ pub async fn delete_board(
     State(s): State<Arc<AppState>>,
 ) -> Result<Json<serde_json::Value>, ApiErr> {
     check_owner(&headers, &s)?;
+    remove_board(&s, &id).await;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
 
-    sqlx::query("DELETE FROM messages WHERE board_id = ?").bind(&id).execute(&s.pool).await.ok();
-    crate::search_sync::note(&s.pool, crate::search_sync::Change::BoardGone { board: &id }).await;
-    sqlx::query("DELETE FROM boards WHERE id = ?").bind(&id).execute(&s.pool).await.ok();
+/// Deletes a channel and its messages (shared with manage.rs).
+pub(crate) async fn remove_board(s: &AppState, id: &str) {
+    sqlx::query("DELETE FROM messages WHERE board_id = ?").bind(id).execute(&s.pool).await.ok();
+    crate::search_sync::note(&s.pool, crate::search_sync::Change::BoardGone { board: id }).await;
+    sqlx::query("DELETE FROM boards WHERE id = ?").bind(id).execute(&s.pool).await.ok();
+    sqlx::query("DELETE FROM channel_roles WHERE target_id = ?").bind(id).execute(&s.pool).await.ok();
 
     let _ = s.tx.send(serde_json::json!({ "type": "rooms_updated" }).to_string());
-
-    Ok(Json(serde_json::json!({ "ok": true })))
 }
 
 // ── Server banner ─────────────────────────────────────────────────────────────
@@ -440,17 +530,23 @@ pub async fn upload_banner(
     body: axum::body::Bytes,
 ) -> Result<Json<serde_json::Value>, ApiErr> {
     check_owner(&headers, &s)?;
+    let now = save_banner(&s, &body).await?;
+    Ok(Json(serde_json::json!({ "ok": true, "banner_updated_at": now })))
+}
+
+/// Shared with manage.rs.
+pub(crate) async fn save_banner(s: &AppState, body: &[u8]) -> Result<i64, ApiErr> {
     if body.len() > BANNER_MAX_BYTES {
         return Err(bad("Banner must be 8 MB or smaller"));
     }
     if !crate::pfp::is_profile_image(&body) {
         return Err(bad("Banner must be a PNG, JPEG, GIF, WebP, BMP or AVIF image"));
     }
-    tokio::fs::write(banner_path(), &body).await.map_err(|_| bad("Could not save the banner"))?;
+    tokio::fs::write(banner_path(), body).await.map_err(|_| bad("Could not save the banner"))?;
     let now = chrono::Utc::now().timestamp_millis();
     db::set_config(&s.pool, "banner_updated_at", &now.to_string()).await.map_err(|_| dberr())?;
-    broadcast_server_updated(&s);
-    Ok(Json(serde_json::json!({ "ok": true, "banner_updated_at": now })))
+    broadcast_server_updated(s);
+    Ok(now)
 }
 
 /// DELETE /api/admin/banner — back to no banner.
@@ -459,10 +555,15 @@ pub async fn delete_banner(
     State(s): State<Arc<AppState>>,
 ) -> Result<Json<serde_json::Value>, ApiErr> {
     check_owner(&headers, &s)?;
+    clear_banner(&s).await?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+pub(crate) async fn clear_banner(s: &AppState) -> Result<(), ApiErr> {
     let _ = tokio::fs::remove_file(banner_path()).await;
     db::set_config(&s.pool, "banner_updated_at", "0").await.map_err(|_| dberr())?;
-    broadcast_server_updated(&s);
-    Ok(Json(serde_json::json!({ "ok": true })))
+    broadcast_server_updated(s);
+    Ok(())
 }
 
 /// GET /api/server/banner — the banner image, for members (session
@@ -505,17 +606,23 @@ pub async fn upload_icon(
     body: axum::body::Bytes,
 ) -> Result<Json<serde_json::Value>, ApiErr> {
     check_owner(&headers, &s)?;
+    let now = save_icon(&s, &body).await?;
+    Ok(Json(serde_json::json!({ "ok": true, "icon_updated_at": now })))
+}
+
+/// Shared with manage.rs.
+pub(crate) async fn save_icon(s: &AppState, body: &[u8]) -> Result<i64, ApiErr> {
     if body.len() > ICON_MAX_BYTES {
         return Err(bad("Server icon must be 8 MB or smaller"));
     }
     if !crate::pfp::is_profile_image(&body) {
         return Err(bad("Server icon must be a PNG, JPEG, GIF, WebP, BMP or AVIF image"));
     }
-    tokio::fs::write(icon_path(), &body).await.map_err(|_| bad("Could not save the icon"))?;
+    tokio::fs::write(icon_path(), body).await.map_err(|_| bad("Could not save the icon"))?;
     let now = chrono::Utc::now().timestamp_millis();
     db::set_config(&s.pool, "icon_updated_at", &now.to_string()).await.map_err(|_| dberr())?;
-    broadcast_server_updated(&s);
-    Ok(Json(serde_json::json!({ "ok": true, "icon_updated_at": now })))
+    broadcast_server_updated(s);
+    Ok(now)
 }
 
 /// DELETE /api/admin/icon — back to the coloured letter.
@@ -524,10 +631,15 @@ pub async fn delete_icon(
     State(s): State<Arc<AppState>>,
 ) -> Result<Json<serde_json::Value>, ApiErr> {
     check_owner(&headers, &s)?;
+    clear_icon(&s).await?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+pub(crate) async fn clear_icon(s: &AppState) -> Result<(), ApiErr> {
     let _ = tokio::fs::remove_file(icon_path()).await;
     db::set_config(&s.pool, "icon_updated_at", "0").await.map_err(|_| dberr())?;
-    broadcast_server_updated(&s);
-    Ok(Json(serde_json::json!({ "ok": true })))
+    broadcast_server_updated(s);
+    Ok(())
 }
 
 /// GET /api/server/icon — public. 404 if there isn't one.

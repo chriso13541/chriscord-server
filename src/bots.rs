@@ -52,7 +52,7 @@ fn dberr() -> ApiErr { err(StatusCode::INTERNAL_SERVER_ERROR, "DB error") }
 fn bad(msg: &str) -> ApiErr { err(StatusCode::BAD_REQUEST, msg) }
 
 /// Never given to a bot, whatever anyone asks for.
-pub const BOT_NEVER: u64 = roles::ADMINISTRATOR | roles::MANAGE_BOTS;
+pub const BOT_NEVER: u64 = roles::ADMINISTRATOR | roles::MANAGE_BOTS | roles::MANAGE_SERVER;
 /// How many bots a server takes until the owner says otherwise.
 pub const DEFAULT_CAP: i64 = 25;
 pub const MAX_CAP: i64 = 1000;

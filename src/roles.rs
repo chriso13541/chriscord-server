@@ -61,7 +61,9 @@ pub const MUTE_MEMBERS: u64 = 1 << 19;
 pub const DEAFEN_MEMBERS: u64 = 1 << 20;
 /// Move others between voice channels, or disconnect them (lower roles only).
 pub const MOVE_MEMBERS: u64 = 1 << 21;
-/// Rearrange channels and categories (order, and which category a channel is in).
+/// Create, rename, rearrange and delete channels and categories, and choose
+/// which roles see the private ones — from the app (manage.rs). Only
+/// channels the member can see themselves.
 pub const MANAGE_CHANNELS: u64 = 1 << 22;
 /// Hear others in voice channels. Without it, the server doesn't send them
 /// anyone's voice (like being server-deafened) — e.g. for a bot that should
@@ -73,7 +75,11 @@ pub const MANAGE_BOTS: u64 = 1 << 24;
 /// Bring in history with the Discord importer (imports.rs) — instead of
 /// handing out the owner key. Only the owner can give it to a bot.
 pub const IMPORT_MESSAGES: u64 = 1 << 25;
-pub const ALL: u64 = (1 << 26) - 1;
+/// Change the server's name, description, icon, banner and where join
+/// messages go — from the app (manage.rs). The join key, upload limit,
+/// roles and everything else in the admin panel stay with the owner.
+pub const MANAGE_SERVER: u64 = 1 << 26;
+pub const ALL: u64 = (1 << 27) - 1;
 
 /// What @everyone can do on a new server — what everyone could do before
 /// roles existed.
@@ -91,7 +97,8 @@ const ADDED_V2_FOR_EVERYONE: u64 = VIEW_CHANNELS | READ_HISTORY | CREATE_INVITE 
 fn catalog() -> serde_json::Value {
     serde_json::json!([
         { "bit": VIEW_CHANNELS, "group": "General", "name": "View Channels", "about": "See channels that aren't private. Private channels go by their own roles." },
-        { "bit": MANAGE_CHANNELS, "group": "General", "name": "Manage Channels", "about": "Rearrange channels and categories in the app." },
+        { "bit": MANAGE_CHANNELS, "group": "General", "name": "Manage Channels", "about": "Create, rename, rearrange and delete channels and categories in the app, and choose which roles can see private ones. Deleting a channel deletes its messages." },
+        { "bit": MANAGE_SERVER, "group": "General", "name": "Manage Server", "about": "Change the server's name, description, icon, banner and join messages in the app. The join key, upload limit and roles stay in this panel." },
         { "bit": CREATE_EXPRESSIONS, "group": "General", "name": "Create Expressions", "about": "Upload custom emoji and stickers." },
         { "bit": MANAGE_EMOJIS, "group": "General", "name": "Manage Expressions", "about": "Rename, hide and delete the server's custom emoji and stickers." },
         { "bit": CREATE_INVITE, "group": "Membership", "name": "Create Invite", "about": "Make invite links for people to join." },
@@ -257,9 +264,11 @@ pub async fn get_roles(headers: HeaderMap, State(s): State<Arc<AppState>>) -> Re
         "roles": roles, "members": members, "my_permissions": permissions_of(&s.pool, &username).await,
         // 2: the permissions from View Channels (2048) up exist and are
         // enforced; 3: Listen too; 4: Manage Bots and Import Messages, and
-        // bots (bots.rs). Older servers leave this out, and apps treat the
-        // permissions those servers don't have as allowed there.
-        "permissions_version": 4,
+        // bots (bots.rs); 5: Manage Server, and Manage Channels covers
+        // creating, editing and deleting from the app (manage.rs). Older
+        // servers leave this out, and apps treat the permissions those
+        // servers don't have as allowed there.
+        "permissions_version": 5,
     })))
 }
 

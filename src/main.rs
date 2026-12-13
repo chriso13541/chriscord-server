@@ -1,9 +1,11 @@
 mod access;
 mod bots;
+mod build_info;
 mod channel_keys;
 mod admin;
 mod invites;
 mod layout;
+mod manage;
 mod auth;
 mod db;
 mod emojis;
@@ -230,9 +232,20 @@ async fn main() {
         .route("/api/admin/settings",   post(admin::update_settings))
         .route("/api/admin/storage",    get(admin::storage))
         .route("/api/admin/rooms",      get(admin::list_rooms_admin).post(admin::create_room))
-        .route("/api/admin/rooms/:id",  delete(admin::delete_room))
+        .route("/api/admin/rooms/:id",  delete(admin::delete_room).patch(admin::rename_room))
         .route("/api/admin/boards",     post(admin::create_board))
-        .route("/api/admin/boards/:id", delete(admin::delete_board))
+        .route("/api/admin/boards/:id", delete(admin::delete_board).patch(admin::rename_board))
+        // Managing the server from the app, for roles that allow it (manage.rs)
+        .route("/api/manage/server",    get(manage::get_server).put(manage::put_server))
+        .route("/api/manage/server/icon",   post(manage::put_icon).delete(manage::delete_icon)
+            .layer(DefaultBodyLimit::max(9 << 20)))
+        .route("/api/manage/server/banner", post(manage::put_banner).delete(manage::delete_banner)
+            .layer(DefaultBodyLimit::max(9 << 20)))
+        .route("/api/manage/channels",  get(manage::list))
+        .route("/api/manage/rooms",     post(manage::create_room))
+        .route("/api/manage/rooms/:id", patch(manage::edit_room).delete(manage::delete_room))
+        .route("/api/manage/boards",    post(manage::create_board))
+        .route("/api/manage/boards/:id", patch(manage::edit_board).delete(manage::delete_board))
         .route("/api/admin/banner",     post(admin::upload_banner).delete(admin::delete_banner)
             .layer(DefaultBodyLimit::max(9 << 20))) // banner uploads are up to 8 MB
         .route("/api/admin/members",    get(admin::list_members))
@@ -351,7 +364,7 @@ async fn main() {
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port))
         .await.unwrap_or_else(|e| panic!("Failed to bind port {port}: {e}"));
 
-    tracing::info!("chriscord-server listening on 0.0.0.0:{port}");
+    tracing::info!("chriscord-server {} listening on 0.0.0.0:{port}", build_info::describe());
     if tls.fingerprint.is_empty() {
         tracing::info!("TLS off (CHRISCORD_TLS=off): plain HTTP only — put a TLS proxy in front");
     } else {

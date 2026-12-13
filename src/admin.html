@@ -155,6 +155,14 @@
   .access .saved-tick { color:var(--green); display:inline-flex; align-items:center; gap:3px; opacity:0; transition:opacity .2s; }
   .access .saved-tick.on { opacity:1; }
   .chip.locked { outline:1px solid var(--yellow); }
+  .chip .ren { padding:0 2px; background:none; color:var(--muted); } .chip .ren:hover { color:var(--text); }
+  .room-name .ren { padding:2px; margin-left:6px; background:none; color:var(--muted); } .room-name .ren:hover { color:var(--text); }
+  .managers { display:grid; gap:8px; margin-top:12px; }
+  .managers .mg { display:flex; gap:10px; align-items:baseline; font-size:.88rem; }
+  .managers .mg b { min-width:130px; }
+  .build-info { margin-top:12px; font-size:.9rem; display:grid; gap:4px; }
+  .build-info code { font-size:.85rem; }
+  .build-info a { color:var(--accent, #5865f2); }
   .chip .lock { padding:0 2px; background:none; color:var(--muted); } .chip .lock:hover { color:var(--text); }
   .chip.locked .lock { color:var(--yellow); }
   .board-access.hidden { display:none; }
@@ -251,6 +259,7 @@
 <symbol id="i-refresh" viewBox="0 -960 960 960"><path d="M480-160q-134 0-227-93t-93-227q0-134 93-227t227-93q69 0 132 28.5T720-690v-110h80v280H520v-80h168q-32-56-87.5-88T480-720q-100 0-170 70t-70 170q0 100 70 170t170 70q77 0 139-44t87-116h84q-28 106-114 173t-196 67Z"/></symbol>
 <symbol id="i-shield" viewBox="0 -960 960 960"><path d="M480-80q-139-35-229.5-159.5T160-516v-244l320-120 320 120v244q0 152-90.5 276.5T480-80Z"/></symbol>
   <symbol id="i-warning" viewBox="0 -960 960 960"><path d="m40-120 440-760 440 760H40Zm440-120q17 0 28.5-11.5T520-280q0-17-11.5-28.5T480-320q-17 0-28.5 11.5T440-280q0 17 11.5 28.5T480-240Zm-40-120h80v-200h-80v200Z"/></symbol>
+  <symbol id="i-edit" viewBox="0 -960 960 960"><path d="M200-200h57l391-391-57-57-391 391v57Zm-80 80v-170l528-527q12-11 26.5-17t30.5-6q16 0 31 6t26 18l55 56q12 11 17.5 26t5.5 30q0 16-5.5 30.5T817-647L290-120H120Zm640-584-56-56 56 56Zm-141 85-28-29 57 57-29-28Z"/></symbol>
   <symbol id="i-lock" viewBox="0 -960 960 960"><path d="M240-80q-33 0-56.5-23.5T160-160v-400q0-33 23.5-56.5T240-640h40v-80q0-83 58.5-141.5T480-920q83 0 141.5 58.5T680-720v80h40q33 0 56.5 23.5T800-560v400q0 33-23.5 56.5T720-80H240Zm0-80h480v-400H240v400Zm240-120q33 0 56.5-23.5T560-360q0-33-23.5-56.5T480-440q-33 0-56.5 23.5T400-360q0 33 23.5 56.5T480-280ZM360-640h240v-80q0-50-35-85t-85-35q-50 0-85 35t-35 85v80ZM240-160v-400 400Z"/></symbol>
 <symbol id="i-dashboard" viewBox="0 -960 960 960"><path d="M520-600v-240h320v240H520ZM120-440v-400h320v400H120Zm400 320v-400h320v400H520Zm-400 0v-240h320v240H120Zm80-400h160v-240H200v240Zm400 320h160v-240H600v240Zm0-480h160v-80H600v80ZM200-200h160v-80H200v80Zm160-320Zm240-160Zm0 240ZM360-280Z"/></symbol>
 <symbol id="i-palette" viewBox="0 -960 960 960"><path d="M480-80q-82 0-155-31.5t-127.5-86Q143-252 111.5-325T80-480q0-83 32.5-156t88-127Q256-817 330-848.5T488-880q80 0 151 27.5t124.5 76q53.5 48.5 85 115T880-518q0 115-70 176.5T640-280h-74q-9 0-12.5 5t-3.5 11q0 12 15 34.5t15 51.5q0 50-27.5 74T480-80Zm0-400Zm-220 40q26 0 43-17t17-43q0-26-17-43t-43-17q-26 0-43 17t-17 43q0 26 17 43t43 17Zm120-160q26 0 43-17t17-43q0-26-17-43t-43-17q-26 0-43 17t-17 43q0 26 17 43t43 17Zm200 0q26 0 43-17t17-43q0-26-17-43t-43-17q-26 0-43 17t-17 43q0 26 17 43t43 17Zm120 160q26 0 43-17t17-43q0-26-17-43t-43-17q-26 0-43 17t-17 43q0 26 17 43t43 17ZM480-160q9 0 14.5-5t5.5-13q0-14-15-33t-15-57q0-42 29-67t71-25h70q66 0 113-38.5T800-518q0-121-92.5-201.5T488-800q-136 0-232 93t-96 227q0 133 93.5 226.5T480-160Z"/></symbol>
@@ -327,6 +336,20 @@
           <button class="ghost" id="joinkey-copy" title="Copy"><svg class="ic"><use href="#i-content_copy"/></svg></button>
           <button class="ghost" id="joinkey-gen">Generate</button>
           <button id="joinkey-save">Save</button><span class="msg" id="joinkey-msg"></span></div>
+      </div>
+      <div class="card">
+        <h3>Managing from the app</h3>
+        <p class="hint">Members don't need this panel to look after the server. Roles with <b>Manage Server</b> can change the
+          name, description, icon, banner and join messages, and roles with <b>Manage Channels</b> can create, edit and delete
+          channels — both from <i>Server Settings</i> in the app's server info card. The join key, upload limit, roles, bans,
+          plugins and everything else on this page stay with you.</p>
+        <div id="managers" class="managers"></div>
+      </div>
+      <div class="card">
+        <h3>Version</h3>
+        <p class="hint">Which build of chriscord-server this is. Members see the same thing in the server info card, where their
+          app checks it against the official chriscord-server history it was built with.</p>
+        <div id="build-info" class="build-info"></div>
       </div>
     </section>
 
@@ -718,9 +741,30 @@ async function loadInfo() {
   // they take their starting point from the values filled in here.)
   try { joinKeySaver.reset(); customSaver.reset(); uploadsSaver.reset(); botCapSaver.reset(); } catch {}
   $('st-upload').textContent = info.max_upload_mb === 0 ? 'Unlimited' : info.max_upload_mb >= 1024 ? (info.max_upload_mb / 1024).toFixed(info.max_upload_mb % 1024 ? 1 : 0) + ' GB' : info.max_upload_mb + ' MB';
+  showBuild(info.build);
   $('bp-name').textContent = info.server_name;
   $('icon-demo-name').textContent = info.server_name;
   await Promise.all([showBanner(), showIcon()]);
+}
+function showBuild(b) {
+  const el = $('build-info');
+  if (!b || !b.commit) { el.innerHTML = `<div>chriscord-server ${esc(b?.version || '')}</div><div class="hint" style="margin:0">Built outside a git checkout, so members' apps can't check it. Build from a clone (or set CHRISCORD_BUILD_COMMIT) to fix that.</div>`; return; }
+  const day = b.commit_date ? new Date(b.commit_date).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '';
+  el.innerHTML = `<div>chriscord-server ${esc(b.version)} · commit <a href="${esc(b.repository)}/commit/${esc(b.commit)}" target="_blank" rel="noopener"><code>${esc(b.commit.slice(0, 7))}</code></a>${day ? ' · ' + esc(day) : ''}</div>
+    ${b.modified ? '<div class="hint" style="margin:0;color:var(--yellow)">Built with uncommitted changes — members\u2019 apps show it as a modified build.</div>' : ''}
+    <div class="hint" style="margin:0">To update: <code>git pull</code>, <code>cargo build --release</code>, then <code>sudo deploy/install.sh</code>.</div>`;
+}
+// Which roles can look after the server from the app.
+function showManagers() {
+  const el = $('managers'); if (!el) return;
+  const bit = name => roleData.permissions.find(p => p.name === name)?.bit || 0;
+  const admin = bit('Administrator');
+  const rows = [['Manage Server', bit('Manage Server')], ['Manage Channels', bit('Manage Channels')]].filter(([, b]) => b);
+  if (!rows.length) { el.innerHTML = ''; return; }
+  el.innerHTML = rows.map(([name, b]) => {
+    const who = roleData.roles.filter(r => r.permissions & (b | admin));
+    return `<div class="mg"><b>${esc(name)}</b><span>${who.length ? who.map(r => esc(r.is_default ? '@everyone' : r.name)).join(', ') : '<span class="hint" style="margin:0">Only you — give it to a role on the Roles page</span>'}</span></div>`;
+  }).join('');
 }
 async function showBanner() {
   const p = $('banner-preview');
@@ -1071,16 +1115,23 @@ async function loadRooms() {
     const div = document.createElement('div'); div.className = 'room card';
     div.innerHTML = `
       <div class="room-head"><div class="room-name">${voice ? icon('volume_up') : icon('tag')}${esc(room.name)}
+          <button class="ren" title="Rename category" data-ren-room>${icon('edit')}</button>
           <span class="tagp">${voice ? 'voice' : 'text'}</span><span class="tagp" data-private-tag ${acc('rooms', room.id).private ? '' : 'hidden'}>private</span></div>
         <button class="small danger" data-del-room>${icon('delete')}Delete</button></div>
       <div class="access" data-room-access></div>
-      <div class="boards">${boards.map(b => `<span class="chip${acc('boards', b.id).private ? ' locked' : ''}" data-board="${b.id}">${voice ? '' : '#'}${esc(b.name)}<button class="lock" title="Who can see this channel" data-lock="${b.id}">${icon('lock')}</button><button title="Delete channel" data-del-board="${b.id}" data-name="${esc(b.name)}">${icon('close')}</button></span>`).join('') || '<span class="hint" style="margin:0">No channels</span>'}</div>
+      <div class="boards">${boards.map(b => `<span class="chip${acc('boards', b.id).private ? ' locked' : ''}" data-board="${b.id}">${voice ? '' : '#'}${esc(b.name)}<button class="ren" title="Rename channel" data-ren-board="${b.id}" data-name="${esc(b.name)}">${icon('edit')}</button><button class="lock" title="Who can see this channel" data-lock="${b.id}">${icon('lock')}</button><button title="Delete channel" data-del-board="${b.id}" data-name="${esc(b.name)}">${icon('close')}</button></span>`).join('') || '<span class="hint" style="margin:0">No channels</span>'}</div>
       <div class="board-access hidden" data-board-access></div>
       <div class="row"><input type="text" placeholder="${voice ? 'New voice channel (e.g. General)' : 'New channel (e.g. general)'}" style="flex:1" data-new-board>
         <button class="small" data-add-board>${icon('add')}Add channel</button></div>`;
     div.querySelector('[data-del-room]').onclick = () => confirmBox(`Delete “${room.name}”?`, 'This deletes the category, every channel in it, and all of their messages. It can\u2019t be undone.', 'Delete', async () => {
       await api('/api/admin/rooms/' + room.id, { method: 'DELETE' }); loadRooms();
     });
+    div.querySelector('[data-ren-room]').onclick = () => promptBox('Rename category', room.name, async name => {
+      await api('/api/admin/rooms/' + room.id, { method: 'PATCH', json: { name } }); loadRooms();
+    });
+    div.querySelectorAll('[data-ren-board]').forEach(b => b.onclick = () => promptBox('Rename channel', b.dataset.name, async name => {
+      await api('/api/admin/boards/' + b.dataset.renBoard, { method: 'PATCH', json: { name } }); loadRooms();
+    }));
     div.querySelectorAll('[data-del-board]').forEach(b => b.onclick = () => confirmBox(`Delete #${b.dataset.name}?`, 'All of its messages are deleted too.', 'Delete', async () => {
       await api('/api/admin/boards/' + b.dataset.delBoard, { method: 'DELETE' }); loadRooms();
     }));
@@ -1119,7 +1170,7 @@ $('room-create').onclick = async () => {
 // ── Members ──────────────────────────────────────────────────────────
 // ── Roles ─────────────────────────────────────────────────────────────
 let roleData = { roles: [], members: {}, permissions: [] }, editingRole = null;
-async function loadRoleData() { roleData = await api('/api/admin/roles'); }
+async function loadRoleData() { roleData = await api('/api/admin/roles'); showManagers(); }
 const roleById = id => roleData.roles.find(r => r.id === id);
 // The member's roles as removable chips, plus a menu to add one.
 function renderMemberRoles(td, username) {
@@ -1619,6 +1670,24 @@ function confirmBox(title, text, action, run, withReason = false) {
     catch (e) { flash('modal-msg', e.message, false); $('modal-go').disabled = false; }
   };
   (withReason ? $('modal-reason') : $('modal-go')).focus();
+}
+function promptBox(title, value, run) {
+  const box = $('modal-box');
+  box.innerHTML = `<h3>${esc(title)}</h3>
+    <label class="f" for="modal-name">Name</label><input type="text" id="modal-name" maxlength="64">
+    <div class="row"><span class="msg" id="modal-msg"></span><button class="ghost" id="modal-cancel">Cancel</button><button id="modal-go">Save</button></div>`;
+  $('modal').classList.add('on');
+  const close = () => $('modal').classList.remove('on');
+  const input = $('modal-name'); input.value = value; input.focus(); input.select();
+  $('modal-cancel').onclick = close;
+  const go = async () => {
+    const name = input.value.trim(); if (!name) return;
+    if (name === value) { close(); return; }
+    $('modal-go').disabled = true;
+    try { await run(name); close(); }
+    catch (e) { flash('modal-msg', e.message, false); $('modal-go').disabled = false; }
+  };
+  $('modal-go').onclick = go; input.onkeydown = e => { if (e.key === 'Enter') go(); };
 }
 $('modal').onclick = e => { if (e.target.id === 'modal') $('modal').classList.remove('on'); };
 document.addEventListener('keydown', e => { if (e.key === 'Escape') $('modal').classList.remove('on'); });
