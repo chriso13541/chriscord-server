@@ -83,8 +83,12 @@ pub async fn banner_updated_at(pool: &sqlx::SqlitePool) -> i64 {
 }
 
 /// Tells every connected client to refetch the server's name/banner/etc.
-pub(crate) fn broadcast_server_updated(s: &AppState) {
-    let _ = s.tx.send(serde_json::json!({ "type": "server_updated" }).to_string());
+/// Tells everyone connected that the server's look changed, and what:
+/// "settings" (name, description, join messages and the rest), "icon",
+/// "banner" or "theme". Apps re-read only that (older apps ignore the list
+/// and re-read everything), and bundle a burst of these into one refresh.
+pub(crate) fn broadcast_server_updated(s: &AppState, changed: &[&str]) {
+    let _ = s.tx.send(serde_json::json!({ "type": "server_updated", "changed": changed }).to_string());
 }
 
 #[derive(Deserialize)]
@@ -193,7 +197,7 @@ pub async fn update_settings(
         }
         db::set_config(&s.pool, "bot_cap", &cap.to_string()).await.map_err(|_| dberr())?;
     }
-    broadcast_server_updated(&s);
+    broadcast_server_updated(&s, &["settings"]);
 
     Ok(Json(serde_json::json!({ "ok": true })))
 }
@@ -545,7 +549,7 @@ pub(crate) async fn save_banner(s: &AppState, body: &[u8]) -> Result<i64, ApiErr
     tokio::fs::write(banner_path(), body).await.map_err(|_| bad("Could not save the banner"))?;
     let now = chrono::Utc::now().timestamp_millis();
     db::set_config(&s.pool, "banner_updated_at", &now.to_string()).await.map_err(|_| dberr())?;
-    broadcast_server_updated(s);
+    broadcast_server_updated(s, &["banner"]);
     Ok(now)
 }
 
@@ -562,7 +566,7 @@ pub async fn delete_banner(
 pub(crate) async fn clear_banner(s: &AppState) -> Result<(), ApiErr> {
     let _ = tokio::fs::remove_file(banner_path()).await;
     db::set_config(&s.pool, "banner_updated_at", "0").await.map_err(|_| dberr())?;
-    broadcast_server_updated(s);
+    broadcast_server_updated(s, &["banner"]);
     Ok(())
 }
 
@@ -621,7 +625,7 @@ pub(crate) async fn save_icon(s: &AppState, body: &[u8]) -> Result<i64, ApiErr> 
     tokio::fs::write(icon_path(), body).await.map_err(|_| bad("Could not save the icon"))?;
     let now = chrono::Utc::now().timestamp_millis();
     db::set_config(&s.pool, "icon_updated_at", &now.to_string()).await.map_err(|_| dberr())?;
-    broadcast_server_updated(s);
+    broadcast_server_updated(s, &["icon"]);
     Ok(now)
 }
 
@@ -638,7 +642,7 @@ pub async fn delete_icon(
 pub(crate) async fn clear_icon(s: &AppState) -> Result<(), ApiErr> {
     let _ = tokio::fs::remove_file(icon_path()).await;
     db::set_config(&s.pool, "icon_updated_at", "0").await.map_err(|_| dberr())?;
-    broadcast_server_updated(s);
+    broadcast_server_updated(s, &["icon"]);
     Ok(())
 }
 
@@ -732,7 +736,7 @@ pub async fn set_theme(
     t.blur = body.blur.min(100);
     t.dim = body.dim.min(90);
     save_theme(&s.pool, &t).await?;
-    broadcast_server_updated(&s);
+    broadcast_server_updated(&s, &["theme"]);
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
@@ -757,7 +761,7 @@ pub async fn upload_theme_bg(
     let mut t = server_theme(&s.pool).await;
     t.bg_updated_at = chrono::Utc::now().timestamp_millis();
     save_theme(&s.pool, &t).await?;
-    broadcast_server_updated(&s);
+    broadcast_server_updated(&s, &["theme"]);
     Ok(Json(serde_json::json!({ "ok": true, "bg_updated_at": t.bg_updated_at })))
 }
 
@@ -771,7 +775,7 @@ pub async fn delete_theme_bg(
     let mut t = server_theme(&s.pool).await;
     t.bg_updated_at = 0;
     save_theme(&s.pool, &t).await?;
-    broadcast_server_updated(&s);
+    broadcast_server_updated(&s, &["theme"]);
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 

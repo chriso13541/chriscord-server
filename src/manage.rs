@@ -80,7 +80,7 @@ pub async fn put_server(headers: HeaderMap, State(s): State<Arc<AppState>>, Json
         if !access::can_view_board(&s.pool, &user, ch).await { return Err(not_found("Channel")); }
     }
     admin::apply_public_settings(&s, b.name.as_deref(), b.description.as_deref(), b.join_channel.as_deref()).await?;
-    admin::broadcast_server_updated(&s);
+    admin::broadcast_server_updated(&s, &["settings"]);
     tracing::info!("{user} changed the server settings in the app");
     Ok(ok())
 }
