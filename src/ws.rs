@@ -325,6 +325,7 @@ async fn handle_socket(socket: WebSocket, token: String, initial_status: Option<
                                         { video_on().lock().unwrap().remove(&username); }
                                         { screen_on().lock().unwrap().remove(&username); }
                                         { screen_window().lock().unwrap().remove(&username); }
+                                        { talking().lock().unwrap().remove(&username); }
                                         // Mute/deafen start as whatever the app says it is right
                                         // now — never carried over from an earlier session, which
                                         // is how someone could show as muted while talking.
@@ -348,6 +349,25 @@ async fn handle_socket(socket: WebSocket, token: String, initial_status: Option<
                                         send_to_user(&state, &username, serde_json::json!({
                                             "type": "voice_status_snapshot", "board_id": bid, "statuses": statuses,
                                         }));
+                                        // Who's in the middle of talking: it's otherwise only said
+                                        // when it changes, so music that had been playing for a while
+                                        // showed no ring until it stopped and started again. (The
+                                        // others in the call get it too; to them it's nothing new.)
+                                        let mid_sentence: Vec<String> = {
+                                            let voice = state.voice.lock().unwrap();
+                                            let status = state.voice_status.lock().unwrap();
+                                            let talking = talking().lock().unwrap();
+                                            voice.iter()
+                                                .filter(|(u, b)| **b == bid && **u != username && talking.get(*u) == Some(&bid))
+                                                .filter(|(u, _)| !status.get(*u).map_or(false, |s| s.0))
+                                                .map(|(u, _)| u.clone())
+                                                .collect()
+                                        };
+                                        for u in mid_sentence {
+                                            let _ = state.tx.send(serde_json::json!({
+                                                "type": "voice_speaking", "board_id": bid, "username": u, "speaking": true,
+                                            }).to_string());
+                                        }
                                     }
                                 }
                             }
@@ -417,6 +437,10 @@ async fn handle_socket(socket: WebSocket, token: String, initial_status: Option<
                                     // channel — ignore anything else as stale/stray.
                                     let in_channel = { state.voice.lock().unwrap().get(&username) == Some(&bid) };
                                     if in_channel {
+                                        {
+                                            let mut t = talking().lock().unwrap();
+                                            if speaking { t.insert(username.clone(), bid.clone()); } else { t.remove(&username); }
+                                        }
                                         let _ = state.tx.send(serde_json::json!({
                                             "type": "voice_speaking", "board_id": bid,
                                             "username": username, "speaking": speaking,
@@ -1128,6 +1152,13 @@ fn screen_window() -> &'static std::sync::Mutex<std::collections::HashMap<String
 fn video_on() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
     static ON: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
     ON.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+}
+/// Who's talking, and in which channel, for people who join part way
+/// through. (Someone who's left, or is muted, is passed over where it's
+/// read: an entry only means anything while they're in that channel.)
+fn talking() -> &'static std::sync::Mutex<std::collections::HashMap<String, String>> {
+    static T: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, String>>> = std::sync::OnceLock::new();
+    T.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 fn voice_owner(user: &str) -> Option<u64> { voice_owners().lock().unwrap().get(user).copied() }
 
