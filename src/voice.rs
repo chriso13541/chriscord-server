@@ -438,6 +438,9 @@ pub struct VoiceRuntime {
     /// One renegotiation at a time per connection — a connection has to be
     /// back to "stable" (its last offer answered) before the next offer.
     reneg_locks: AsyncMutex<HashMap<ParticipantKey, Arc<AsyncMutex<()>>>>,
+    /// Connections that took too long over an offer and so missed being
+    /// told of someone: caught up when their answer does come.
+    reneg_missed: AsyncMutex<HashSet<ParticipantKey>>,
     /// When each camera was last asked for a keyframe, so a burst of
     /// requests (several viewers at once) becomes one.
     keyframe_last: AsyncMutex<HashMap<ParticipantKey, Instant>>,
@@ -580,6 +583,7 @@ impl VoiceRuntime {
             video_ssrc: AsyncMutex::new(HashMap::new()),
             video_attached: AsyncMutex::new(HashMap::new()),
             reneg_locks: AsyncMutex::new(HashMap::new()),
+            reneg_missed: AsyncMutex::new(HashSet::new()),
             keyframe_last: AsyncMutex::new(HashMap::new()),
             screen_sources: AsyncMutex::new(HashMap::new()),
             screen_ssrc: AsyncMutex::new(HashMap::new()),
@@ -626,6 +630,19 @@ pub async fn handle_offer(
     );
     let key: ParticipantKey = (board_id.to_string(), username.to_string());
 
+    // Someone's in one channel at a time, and moving to another needs no
+    // leave_voice: their connection to the old one is closed here. (Left
+    // open, it was never answered again, so everyone who joined that channel
+    // later waited on it.) Here rather than at join_voice, because by now
+    // the app has let go of that connection itself.
+    let elsewhere: Vec<String> = {
+        let connections = state.voice_runtime.connections.lock().await;
+        connections.keys().filter(|(b, u)| u == username && b != board_id).map(|(b, _)| b.clone()).collect()
+    };
+    for old_board in elsewhere {
+        close_participant(state, &old_board, username).await;
+    }
+
     // Tear down any previous connection for this exact participant first —
     // this is what makes a "someone joined/left, please refresh" re-offer
     // work correctly: it's handled identically to a first-time join,
@@ -635,7 +652,11 @@ pub async fn handle_offer(
     if let Some(old_pc) = state.voice_runtime.connections.lock().await.remove(&key) {
         let _ = old_pc.close().await;
     }
-    // A fresh connection starts with none of anyone's video attached.
+    // A fresh connection starts with nobody's voice or video attached:
+    // keeping the old one's list meant someone who joined while this
+    // participant was reconnecting counted as attached, and wasn't.
+    state.voice_runtime.attached_peers.lock().await.remove(&key);
+    state.voice_runtime.reneg_missed.lock().await.remove(&key);
     state.voice_runtime.video_attached.lock().await.remove(&key);
     state.voice_runtime.screen_senders.lock().await.remove(&key);
     state.voice_runtime.screen_audio_senders.lock().await.remove(&key);
@@ -889,26 +910,21 @@ pub async fn handle_offer(
 
     state.voice_runtime.connections.lock().await.insert(key.clone(), Arc::clone(&pc));
 
-    // Anyone on this board already sharing a camera: add their video to
-    // this connection with a renegotiation once this answer has landed.
-    let others_with_video: Vec<String> = {
-        let videos = state.voice_runtime.video_sources.lock().await;
-        videos.keys().filter(|(b, u)| b == board_id && u != username).map(|(_, u)| u.clone()).collect()
-    };
-    tracing::info!("voice: {username}'s connection is up; cameras already on in this call: {others_with_video:?}");
-    // Screens they were watching before reconnecting come back too.
-    let watching_screens = state.voice_runtime.screen_watch.lock().await.get(&key).map_or(false, |w| !w.is_empty());
-    let others_have_video = !others_with_video.is_empty() || watching_screens;
-    if others_have_video {
-        let state_for_video = Arc::clone(state);
-        let board_for_video = board_id.to_string();
-        let key_for_video = key.clone();
+    tracing::info!("voice: {username}'s connection is up");
+
+    // Once this answer has landed, add whatever the offer had no place for:
+    // cameras already on, screens they were watching before reconnecting,
+    // and the voice of anyone who joined at the same moment (whom the app
+    // didn't know of when it made its offer). Nothing missing: a no-op.
+    {
+        let state = Arc::clone(state);
+        let key = key.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(1500)).await;
-            let pc = state_for_video.voice_runtime.connections.lock().await.get(&key_for_video).cloned();
+            let pc = state.voice_runtime.connections.lock().await.get(&key).cloned();
             if let Some(pc) = pc {
-                if let Err(e) = renegotiate_one(&state_for_video, &key_for_video, &pc, &board_for_video).await {
-                    tracing::warn!("voice: adding existing cameras for {} failed: {e}", key_for_video.1);
+                if let Err(e) = renegotiate_one(&state, &key, &pc, &key.0).await {
+                    tracing::warn!("voice: completing {}'s connection failed: {e}", key.1);
                 }
             }
         });
@@ -935,14 +951,14 @@ pub async fn handle_offer(
 }
 
 /// Renegotiates every other current participant's EXISTING connection on
-/// this board, in sequence, to add the newly-joined participant's audio —
+/// this board to add the newly-joined participant's audio —
 /// this is the actual "seamless" mechanism: their own established
 /// PeerConnection, ICE state, and already-flowing audio to and from them
-/// are never touched. Processed one at a time (not concurrently) so two
-/// people joining moments apart can't both try to renegotiate the same
-/// existing connection at once, which the WebRTC signaling state machine
-/// doesn't allow — a connection has to return to "stable" before it can
-/// process another offer.
+/// are never touched. All at once: each connection waits only for itself,
+/// so someone whose app has crashed or lost its network (and won't answer)
+/// doesn't keep everyone after them from hearing the newcomer. Two people
+/// joining moments apart still can't both renegotiate the same connection
+/// at once — renegotiate_one takes them one at a time per connection.
 async fn renegotiate_others_for_new_source(state: &Arc<AppState>, board_id: &str, new_username: &str) {
     let others: Vec<(ParticipantKey, Arc<RTCPeerConnection>)> = {
         let connections = state.voice_runtime.connections.lock().await;
@@ -957,11 +973,12 @@ async fn renegotiate_others_for_new_source(state: &Arc<AppState>, board_id: &str
         others.len(),
         others.iter().map(|(k, _)| &k.1).collect::<Vec<_>>()
     );
-    for (key, pc) in others {
-        if let Err(e) = renegotiate_one(state, &key, &pc, board_id).await {
+    futures_util::future::join_all(others.iter().map(|(key, pc)| async move {
+        if let Err(e) = renegotiate_one(state, key, pc, board_id).await {
             tracing::warn!("voice: renegotiation failed for {}: {e}", key.1);
         }
-    }
+    }))
+    .await;
 }
 
 /// Adds a transceiver (and attaches its audio) for every current board
@@ -992,13 +1009,21 @@ async fn renegotiate_one(
     };
     let _one_at_a_time = lock.lock().await;
     for _ in 0..40 {
-        if pc.signaling_state() == RTCSignalingState::Stable {
-            break;
+        match pc.signaling_state() {
+            RTCSignalingState::Stable => break,
+            RTCSignalingState::Closed => return Ok(()), // they've gone: nobody to tell
+            _ => {}
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
     if pc.signaling_state() != RTCSignalingState::Stable {
-        return Err("still waiting on the answer to an earlier renegotiation".to_string());
+        // If it's only slow, its answer picks this up (handle_renegotiate_answer).
+        state.voice_runtime.reneg_missed.lock().await.insert(key.clone());
+        // (Unless that came just now, before this was noted.)
+        if pc.signaling_state() != RTCSignalingState::Stable {
+            return Err("still waiting on the answer to an earlier renegotiation".to_string());
+        }
+        state.voice_runtime.reneg_missed.lock().await.remove(key);
     }
 
     let board_members: Vec<String> = {
@@ -1811,7 +1836,18 @@ pub async fn handle_renegotiate_answer(
         return;
     };
     match pc.set_remote_description(remote_desc).await {
-        Ok(()) => tracing::info!("voice: applied {username}'s renegotiation answer successfully"),
+        Ok(()) => {
+            tracing::info!("voice: applied {username}'s renegotiation answer successfully");
+            // It took so long that someone's arrival wasn't passed on: now.
+            if state.voice_runtime.reneg_missed.lock().await.remove(&key) {
+                let state = Arc::clone(state);
+                tokio::spawn(async move {
+                    if let Err(e) = renegotiate_one(&state, &key, &pc, &key.0).await {
+                        tracing::warn!("voice: catching {} up failed: {e}", key.1);
+                    }
+                });
+            }
+        }
         Err(e) => tracing::warn!("voice: set_remote_description failed for {username}'s renegotiation answer: {e}"),
     }
 }
@@ -1848,6 +1884,7 @@ pub async fn close_participant(state: &Arc<AppState>, board_id: &str, username: 
     state.voice_runtime.video_sources.lock().await.remove(&key);
     state.voice_runtime.video_ssrc.lock().await.remove(&key);
     state.voice_runtime.reneg_locks.lock().await.remove(&key);
+    state.voice_runtime.reneg_missed.lock().await.remove(&key);
     state.voice_runtime.keyframe_last.lock().await.remove(&key);
     forget_screen_slots(state, &key, true, true).await;
     state.voice_runtime.screen_sources.lock().await.remove(&key);
