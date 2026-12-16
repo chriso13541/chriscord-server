@@ -73,6 +73,8 @@ pub async fn leave(headers: HeaderMap, State(s): State<Arc<AppState>>) -> Result
         return Err(err(StatusCode::BAD_REQUEST, "Bots and plugins are removed by whoever added them"));
     }
     crate::admin::remove_member(&s, &username, crate::admin::Removal::Left, "").await?;
+    // "<name> left the server." in the welcome channel, like the join one.
+    crate::messages::post_leave_message(&s, &username).await;
     tracing::info!("{username} left the server");
     Ok(Json(serde_json::json!({ "ok": true })))
 }

@@ -83,7 +83,7 @@ pub struct ChatMessage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply:       Option<ReplyPreview>,
     /// A system message rather than something someone wrote: "join" for
-    /// "<username> joined the server."
+    /// "<username> joined the server.", "leave" for "… left the server."
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind:        Option<String>,
     /// Imported history (imports.rs): whose it originally was, e.g.
@@ -219,15 +219,22 @@ pub async fn join_channel(pool: &sqlx::SqlitePool) -> Option<String> {
 }
 
 /// Posts "<username> joined the server." when someone joins for the first time.
-pub async fn post_join_message(s: &AppState, username: &str) {
+pub async fn post_join_message(s: &AppState, username: &str) { post_system_message(s, username, "join").await }
+
+/// Posts "<username> left the server." when someone leaves by themselves
+/// (departures.rs — a kick or ban posts nothing).
+pub async fn post_leave_message(s: &AppState, username: &str) { post_system_message(s, username, "leave").await }
+
+/// A system message ("join" or "leave") in the welcome channel.
+async fn post_system_message(s: &AppState, username: &str, kind: &str) {
     let Some(board_id) = join_channel(&s.pool).await else { return };
     let id = uuid::Uuid::now_v7().to_string();
     let now = chrono::Utc::now().to_rfc3339();
-    let ok = sqlx::query("INSERT INTO messages (id, board_id, username, content, attachments, edited, created_at, kind) VALUES (?, ?, ?, '', '[]', 0, ?, 'join')")
-        .bind(&id).bind(&board_id).bind(username).bind(&now).execute(&s.pool).await.is_ok();
+    let ok = sqlx::query("INSERT INTO messages (id, board_id, username, content, attachments, edited, created_at, kind) VALUES (?, ?, ?, '', '[]', 0, ?, ?)")
+        .bind(&id).bind(&board_id).bind(username).bind(&now).bind(kind).execute(&s.pool).await.is_ok();
     if !ok { return; }
     let msg = ChatMessage { id, board_id, username: username.to_string(), content: String::new(), attachments: vec![], edited: false,
-        created_at: now, pinned: false, reactions: vec![], reply_to: None, reply: None, kind: Some("join".into()), imported_from: None };
+        created_at: now, pinned: false, reactions: vec![], reply_to: None, reply: None, kind: Some(kind.into()), imported_from: None };
     let _ = s.tx.send(serde_json::json!({ "type": "message", "data": msg }).to_string());
 }
 

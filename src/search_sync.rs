@@ -242,7 +242,7 @@ pub async fn authors(
     if !boards.is_empty() {
         let sql = format!(
             "SELECT username, COUNT(*) AS n, MAX(created_at) AS last_at, MAX(imported_from IS NOT NULL) AS imp
-             FROM messages WHERE board_id IN ({}) AND (kind IS NULL OR kind != 'join')
+             FROM messages WHERE board_id IN ({}) AND (kind IS NULL OR kind NOT IN ('join', 'leave'))
              GROUP BY username COLLATE NOCASE",
             vec!["?"; boards.len()].join(","),
         );
