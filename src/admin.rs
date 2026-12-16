@@ -889,13 +889,28 @@ pub async fn kick_member(
 /// Kicks (or bans) a member — shared by the admin panel and members whose
 /// roles allow kicking/banning (see roles::kick_member).
 pub(crate) async fn kick_user(s: &Arc<AppState>, username: &str, ban: bool, reason: &str) -> Result<(), ApiErr> {
+    remove_member(s, username, if ban { Removal::Banned } else { Removal::Kicked }, reason).await
+}
+
+/// How a member went: kicked, banned, or left by themselves (departures.rs).
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Removal { Kicked, Banned, Left }
+
+/// Takes a member off the server: their sessions, membership, roles and
+/// call. Noted in departures.rs (bots and plugins aren't — they come and go
+/// with whoever added them).
+pub(crate) async fn remove_member(s: &Arc<AppState>, username: &str, how: Removal, reason: &str) -> Result<(), ApiErr> {
     let row = sqlx::query("SELECT public_key FROM users WHERE username = ?").bind(username)
         .fetch_optional(&s.pool).await.map_err(|_| dberr())?
         .ok_or_else(|| bad("No member with that username"))?;
     let public_key: String = row.get("public_key");
     let reason: String = reason.trim().chars().take(200).collect();
-    let body = KickReq { ban, reason: reason.clone() };
+    let body = KickReq { ban: how == Removal::Banned, reason: reason.clone() };
     let username = username.to_string();
+    if !crate::bots::is_bot(&s.pool, &username).await && !crate::plugins::is_plugin_user(&s.pool, &username).await {
+        let kind = match how { Removal::Left => "left", Removal::Kicked => "kicked", Removal::Banned => "banned" };
+        crate::departures::record(&s.pool, &public_key, &username, kind).await;
+    }
 
     if body.ban {
         sqlx::query("INSERT OR REPLACE INTO bans (public_key, username, reason, banned_at) VALUES (?, ?, ?, ?)")
@@ -915,8 +930,10 @@ pub(crate) async fn kick_user(s: &Arc<AppState>, username: &str, ban: bool, reas
     crate::bots::forget(&s.pool, &public_key).await;
     // Out of any call now — not left "reconnecting" there for a minute.
     crate::ws::drop_from_voice(s, &username).await;
+    // (Leaving yourself ends your connections the same way, marked as
+    // left so the app doesn't call it a kick.)
     crate::ws::send_to_user(s, &username, serde_json::json!({
-        "type": "kicked", "banned": body.ban, "reason": reason,
+        "type": "kicked", "banned": body.ban, "reason": reason, "left": how == Removal::Left,
     }));
     crate::ws::broadcast_users(s);
     let _ = s.tx.send(serde_json::json!({ "type": "roles_updated" }).to_string());

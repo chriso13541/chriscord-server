@@ -8,6 +8,7 @@ mod layout;
 mod manage;
 mod auth;
 mod db;
+mod departures;
 mod emojis;
 mod stickers;
 mod files;
@@ -175,6 +176,7 @@ async fn main() {
     bots::init(&pool).await.expect("Failed to set up bots");
     plugins::init(&pool).await.expect("Failed to set up plugins");
     roster::init(&pool).await.expect("Failed to set up the member list");
+    departures::init(&pool).await.expect("Failed to set up the list of who's left");
     search_sync::init(&pool).await.expect("Failed to set up search");
     hosting::init(&pool).await.expect("Failed to set up hosted servers");
     ws::init_moderation(&pool).await.expect("Failed to set up voice moderation");
@@ -270,6 +272,8 @@ async fn main() {
         .route("/api/invites",          post(invites::create))
         .route("/invite/:code",         get(invites::landing))
         .route("/api/members/:username/kick", post(roles::kick_member))
+        .route("/api/leave",            post(departures::leave))
+        .route("/api/departed",         get(departures::list))
         // Bots (bots.rs).
         .route("/api/bots",             get(bots::list).post(bots::add))
         .route("/api/bots/revoke",      post(bots::revoke))

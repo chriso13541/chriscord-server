@@ -318,6 +318,7 @@ pub async fn join(
         .await
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "DB error"))?;
         if let Some(code) = &used_invite { crate::invites::record_use(&s.pool, code).await; }
+        crate::departures::forget(&s.pool, &body.public_key).await; // back again: off the "left" list
         // "<name> joined the server." in the welcome channel.
         crate::messages::post_join_message(&s, &username).await;
     }
