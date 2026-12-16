@@ -493,6 +493,11 @@ impl VoiceRuntime {
         tracing::info!("voice: all voice traffic muxed over UDP port {}", ice_udp_port());
         let udp_mux = UDPMuxDefault::new(UDPMuxParams::new(socket));
         let mut setting_engine = SettingEngine::default();
+        // How far behind the newest a packet may come and still be taken
+        // (a copy of one that's been is refused either way). It's 64 unless
+        // set: less than a tenth of a second of a shared screen, so a lost
+        // packet sent again came too late to count.
+        setting_engine.set_srtp_replay_protection_window(4096);
         setting_engine.set_udp_network(UDPNetwork::Muxed(udp_mux));
         // IPv4 only — this is what stops IPv6 addresses on the real
         // interface from adding extra candidates (and extra readers) on the
@@ -1114,6 +1119,7 @@ async fn renegotiate_one(
                 .await
                 .map_err(|e| format!("set video sender track for {other}: {e}"))?;
             transceiver.set_direction(RTCRtpTransceiverDirection::Sendonly).await;
+            answer_resends(&transceiver).await;
             newly_video.push(other.clone());
         }
     }
@@ -1655,6 +1661,7 @@ async fn add_screen_sections(
             .await
             .map_err(|e| format!("set screen {kind} track for {other}: {e}"))?;
         transceiver.set_direction(RTCRtpTransceiverDirection::Sendonly).await;
+        answer_resends(&transceiver).await;
         senders.entry(key.clone()).or_default().insert(
             other.clone(),
             ScreenSlot { transceiver, source: Arc::clone(track), playing: Some(Arc::clone(track)) },
@@ -1662,6 +1669,29 @@ async fn add_screen_sections(
         added.push(other.clone());
     }
     Ok(added)
+}
+
+/// Lets what's sent on this section be sent again to a viewer who lost some
+/// of it. webrtc-rs keeps the last packets and answers a viewer's "nack" by
+/// itself, but only while something reads what comes back from them — with
+/// nobody reading, a lost packet stayed lost, and the picture broke up or
+/// stood still until the next keyframe.
+async fn answer_resends(transceiver: &Arc<RTCRtpTransceiver>) {
+    let sender = transceiver.sender().await;
+    tokio::spawn(async move {
+        // One unreadable report isn't the end of it; a closed connection is,
+        // and gives an error every time.
+        let mut failed = 0;
+        while failed < 10 {
+            match sender.read_rtcp().await {
+                Ok(_) => failed = 0,
+                Err(_) => {
+                    failed += 1;
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            }
+        }
+    });
 }
 
 /// The smaller version of a sharer's screen (their "screenlow" section),
