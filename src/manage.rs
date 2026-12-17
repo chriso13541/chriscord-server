@@ -2,14 +2,19 @@
 // allow it, so the owner doesn't have to hand out the owner key.
 //
 //   Manage Server   (roles::MANAGE_SERVER): name, description, icon,
-//                   banner, and which channel join messages go to.
+//                   banner, theme, and which channel join messages go to;
+//                   and seeing what the server's files take up.
 //   Manage Channels (roles::MANAGE_CHANNELS): create, rename and delete
 //                   categories and channels, and choose which roles see
 //                   the private ones (rearranging is layout.rs).
 //
-// Everything else — the join key, upload limit, roles, members' roles,
-// the crown, bans, plugins, hosting, imports — stays in the owner's admin
-// panel (admin.rs), which these endpoints share their code with.
+//   The owner's own account (the member with the crown, nobody else):
+//                   the upload limit, and whose the imported messages are
+//                   (imports.rs).
+//
+// Everything else — the join key, roles, members' roles, the crown, bans,
+// plugins, hosting, importing — stays in the owner's admin panel
+// (admin.rs), which these endpoints share their code with.
 //
 // Channels go by what the member can see: one they can't see answers 404
 // like it doesn't exist (access.rs), a category holding channels hidden
@@ -29,7 +34,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::admin::{self, ApiErr};
-use crate::{access, db, roles, state::AppState};
+use crate::{access, db, imports, roles, state::AppState};
 
 fn err(code: StatusCode, msg: &str) -> ApiErr { (code, Json(serde_json::json!({ "error": msg }))) }
 fn dberr() -> ApiErr { err(StatusCode::INTERNAL_SERVER_ERROR, "DB error") }
@@ -43,6 +48,17 @@ async fn member_with(h: &HeaderMap, s: &AppState, perm: u64, what: &str) -> Resu
     let user = db::verify_token(&s.pool, token).await.map_err(|_| dberr())?
         .ok_or_else(|| err(StatusCode::UNAUTHORIZED, "Unauthorized"))?;
     roles::require(&s.pool, &user, perm, what).await?;
+    Ok(user)
+}
+
+/// The signed-in member, if they're the one with the crown.
+async fn owner(h: &HeaderMap, s: &AppState, what: &str) -> Result<String, ApiErr> {
+    let token = h.get("X-Session-Token").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let user = db::verify_token(&s.pool, token).await.map_err(|_| dberr())?
+        .ok_or_else(|| err(StatusCode::UNAUTHORIZED, "Unauthorized"))?;
+    if admin::owner_username(&s.pool).await.as_deref() != Some(user.as_str()) {
+        return Err(err(StatusCode::FORBIDDEN, &format!("Only the server's owner can {what}")));
+    }
     Ok(user)
 }
 
@@ -115,6 +131,86 @@ pub async fn delete_banner(headers: HeaderMap, State(s): State<Arc<AppState>>) -
     admin::clear_banner(&s).await?;
     tracing::info!("{user} removed the server banner");
     Ok(ok())
+}
+
+/// GET /api/manage/theme — the server's own look.
+pub async fn get_theme(headers: HeaderMap, State(s): State<Arc<AppState>>) -> Result<Json<admin::ServerTheme>, ApiErr> {
+    member_with(&headers, &s, roles::MANAGE_SERVER, "manage the server").await?;
+    Ok(Json(admin::server_theme(&s.pool).await))
+}
+
+/// PUT /api/manage/theme {base, accent, blur, dim}
+pub async fn put_theme(headers: HeaderMap, State(s): State<Arc<AppState>>, Json(b): Json<admin::SetThemeReq>) -> Result<Json<serde_json::Value>, ApiErr> {
+    let user = member_with(&headers, &s, roles::MANAGE_SERVER, "manage the server").await?;
+    admin::change_theme(&s, b).await?;
+    tracing::info!("{user} changed the server's theme");
+    Ok(ok())
+}
+
+/// POST /api/manage/theme/background — a PNG's or JPEG's bytes as the body.
+pub async fn put_theme_bg(headers: HeaderMap, State(s): State<Arc<AppState>>, body: axum::body::Bytes) -> Result<Json<serde_json::Value>, ApiErr> {
+    let user = member_with(&headers, &s, roles::MANAGE_SERVER, "manage the server").await?;
+    let at = admin::save_theme_bg(&s, &body).await?;
+    tracing::info!("{user} changed the server's background");
+    Ok(Json(serde_json::json!({ "ok": true, "bg_updated_at": at })))
+}
+
+/// DELETE /api/manage/theme/background
+pub async fn delete_theme_bg(headers: HeaderMap, State(s): State<Arc<AppState>>) -> Result<Json<serde_json::Value>, ApiErr> {
+    let user = member_with(&headers, &s, roles::MANAGE_SERVER, "manage the server").await?;
+    admin::clear_theme_bg(&s).await?;
+    tracing::info!("{user} removed the server's background");
+    Ok(ok())
+}
+
+/// GET /api/manage/storage — what the server's files take up, how full its
+/// disk is, and the upload limit.
+pub async fn storage(headers: HeaderMap, State(s): State<Arc<AppState>>) -> Result<Json<serde_json::Value>, ApiErr> {
+    member_with(&headers, &s, roles::MANAGE_SERVER, "manage the server").await?;
+    let mut j = admin::storage_used().await?;
+    j["max_upload_mb"] = admin::upload_limit_mb(&s.pool).await.into();
+    j["most_upload_mb"] = admin::MAX_UPLOAD_MB.into();
+    Ok(Json(j))
+}
+
+// ── The owner's own account ──────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+pub struct UploadsReq { pub max_upload_mb: u64 }
+
+/// PUT /api/manage/uploads {max_upload_mb} — 0: no limit.
+pub async fn put_uploads(headers: HeaderMap, State(s): State<Arc<AppState>>, Json(b): Json<UploadsReq>) -> Result<Json<serde_json::Value>, ApiErr> {
+    let user = owner(&headers, &s, "change the upload limit").await?;
+    admin::set_upload_limit(&s, b.max_upload_mb).await?;
+    admin::broadcast_server_updated(&s, &["settings"]);
+    tracing::info!("{user} set the upload limit to {} MB in the app", b.max_upload_mb);
+    Ok(ok())
+}
+
+const LINKING: &str = "link imported members";
+
+/// GET /api/manage/imported
+pub async fn imported(headers: HeaderMap, State(s): State<Arc<AppState>>) -> Result<Json<serde_json::Value>, ApiErr> {
+    owner(&headers, &s, LINKING).await?;
+    imports::imported_people(&s).await
+}
+
+/// POST /api/manage/imported/:source/:id/link {username}
+pub async fn link(headers: HeaderMap, Path((source, id)): Path<(String, String)>, State(s): State<Arc<AppState>>, Json(b): Json<imports::LinkReq>) -> Result<Json<serde_json::Value>, ApiErr> {
+    owner(&headers, &s, LINKING).await?;
+    imports::link(&s, source, id, b).await
+}
+
+/// POST /api/manage/imported/:source/:id/unlink
+pub async fn unlink(headers: HeaderMap, Path((source, id)): Path<(String, String)>, State(s): State<Arc<AppState>>) -> Result<Json<serde_json::Value>, ApiErr> {
+    owner(&headers, &s, LINKING).await?;
+    imports::unlink(&s, source, id).await
+}
+
+/// DELETE /api/manage/imported/:source/:id/requests/:public_key
+pub async fn deny(headers: HeaderMap, Path((source, id, key)): Path<(String, String, String)>, State(s): State<Arc<AppState>>) -> Result<Json<serde_json::Value>, ApiErr> {
+    owner(&headers, &s, LINKING).await?;
+    imports::deny(&s, source, id, key).await
 }
 
 // ── Channels (Manage Channels) ───────────────────────────────────────────────

@@ -9,7 +9,8 @@
 // aside (it gets " (Discord)" added) so the two are never confused.
 //
 // Claiming: a member clicks an imported name and asks for it ("This is
-// me"); the owner approves in the admin panel (or links them directly).
+// me"); the owner approves in the admin panel or the app (or links them
+// directly).
 // From then on those messages carry the member's own username, so they
 // show with their picture and they can edit or delete them. Unlinking
 // puts the placeholder back.
@@ -38,6 +39,8 @@
 //   POST /api/admin/imported/:source/:id/link     {username} — give them to a member
 //   POST /api/admin/imported/:source/:id/unlink
 //   DELETE /api/admin/imported/:source/:id/requests/:public_key — turn down a claim
+//   (and the same four under /api/manage/imported, for the owner's account
+//   in the app: manage.rs)
 //   POST /api/claims                  {username} — "this is me" (member)
 
 use axum::{
@@ -797,6 +800,11 @@ pub async fn admin_list(
     State(s): State<Arc<AppState>>,
 ) -> Result<Json<serde_json::Value>, ApiErr> {
     check_owner(&headers, &s)?;
+    imported_people(&s).await
+}
+
+/// Shared with manage.rs, for the owner's account in the app.
+pub(crate) async fn imported_people(s: &Arc<AppState>) -> Result<Json<serde_json::Value>, ApiErr> {
     let names: HashMap<String, String> = sqlx::query("SELECT public_key, username FROM users")
         .fetch_all(&s.pool).await.map_err(|_| dberr())?
         .iter().map(|r| (r.get::<String, _>("public_key").to_lowercase(), r.get::<String, _>("username"))).collect();
@@ -837,7 +845,7 @@ pub async fn admin_list(
 
 #[derive(Deserialize)]
 pub struct LinkReq {
-    username: String,
+    pub username: String,
 }
 
 /// POST /api/admin/imported/:source/:id/link {username} — gives an imported
@@ -849,6 +857,11 @@ pub async fn admin_link(
     Json(b): Json<LinkReq>,
 ) -> Result<Json<serde_json::Value>, ApiErr> {
     check_owner(&headers, &s)?;
+    link(&s, source, id, b).await
+}
+
+/// Shared with manage.rs, for the owner's account in the app.
+pub(crate) async fn link(s: &Arc<AppState>, source: String, id: String, b: LinkReq) -> Result<Json<serde_json::Value>, ApiErr> {
     let from = format!("{source}:{id}");
     if split_from(&from).is_none() { return Err(bad("Invalid id")); }
     let key: String = sqlx::query("SELECT public_key FROM users WHERE username = ?")
@@ -867,7 +880,7 @@ pub async fn admin_link(
     tx.commit().await.map_err(|_| dberr())?;
     tracing::info!("import: {from} linked to {username} ({moved} message(s))");
     crate::search_sync::note(&s.pool, crate::search_sync::Change::Author { imported_from: &from, username: &username }).await;
-    history_changed(&s, None);
+    history_changed(s, None);
     Ok(Json(serde_json::json!({ "ok": true, "messages": moved })))
 }
 
@@ -878,6 +891,11 @@ pub async fn admin_unlink(
     State(s): State<Arc<AppState>>,
 ) -> Result<Json<serde_json::Value>, ApiErr> {
     check_owner(&headers, &s)?;
+    unlink(&s, source, id).await
+}
+
+/// Shared with manage.rs, for the owner's account in the app.
+pub(crate) async fn unlink(s: &Arc<AppState>, source: String, id: String) -> Result<Json<serde_json::Value>, ApiErr> {
     let from = format!("{source}:{id}");
     if split_from(&from).is_none() { return Err(bad("Invalid id")); }
     let (name, handle, mut placeholder): (String, String, String) =
@@ -897,7 +915,7 @@ pub async fn admin_unlink(
     tx.commit().await.map_err(|_| dberr())?;
     tracing::info!("import: {from} unlinked (shown as {placeholder} again)");
     crate::search_sync::note(&s.pool, crate::search_sync::Change::Author { imported_from: &from, username: &placeholder }).await;
-    history_changed(&s, None);
+    history_changed(s, None);
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
@@ -908,6 +926,11 @@ pub async fn admin_deny(
     State(s): State<Arc<AppState>>,
 ) -> Result<Json<serde_json::Value>, ApiErr> {
     check_owner(&headers, &s)?;
+    deny(&s, source, id, public_key).await
+}
+
+/// Shared with manage.rs, for the owner's account in the app.
+pub(crate) async fn deny(s: &Arc<AppState>, source: String, id: String, public_key: String) -> Result<Json<serde_json::Value>, ApiErr> {
     sqlx::query("DELETE FROM claim_requests WHERE source = ? AND source_id = ? AND public_key = ?")
         .bind(&source).bind(&id).bind(public_key.to_lowercase()).execute(&s.pool).await.map_err(|_| dberr())?;
     Ok(Json(serde_json::json!({ "ok": true })))

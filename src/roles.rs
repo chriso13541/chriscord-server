@@ -265,10 +265,11 @@ pub async fn get_roles(headers: HeaderMap, State(s): State<Arc<AppState>>) -> Re
         // 2: the permissions from View Channels (2048) up exist and are
         // enforced; 3: Listen too; 4: Manage Bots and Import Messages, and
         // bots (bots.rs); 5: Manage Server, and Manage Channels covers
-        // creating, editing and deleting from the app (manage.rs). Older
-        // servers leave this out, and apps treat the permissions those
+        // creating, editing and deleting from the app (manage.rs); 6:
+        // theme, storage, upload limit and linking imported members from
+        // the app too. Older servers leave this out, and apps treat the permissions those
         // servers don't have as allowed there.
-        "permissions_version": 5,
+        "permissions_version": 6,
     })))
 }
 

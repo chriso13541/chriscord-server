@@ -185,12 +185,7 @@ pub async fn update_settings(
             .await
             .map_err(|_| dberr())?;
     }
-    if let Some(mb) = body.max_upload_mb {
-        if !(MIN_UPLOAD_MB..=MAX_UPLOAD_MB).contains(&mb) {
-            return Err(bad(&format!("Upload limit must be between 1 and {MAX_UPLOAD_MB} MB, or 0 for unlimited")));
-        }
-        db::set_config(&s.pool, "max_upload_mb", &mb.to_string()).await.map_err(|_| dberr())?;
-    }
+    if let Some(mb) = body.max_upload_mb { set_upload_limit(&s, mb).await?; }
     if let Some(cap) = body.bot_cap {
         if !(0..=crate::bots::MAX_CAP).contains(&cap) {
             return Err(bad(&format!("The bot limit is 0 to {}", crate::bots::MAX_CAP)));
@@ -200,6 +195,14 @@ pub async fn update_settings(
     broadcast_server_updated(&s, &["settings"]);
 
     Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+/// Shared with manage.rs. The caller broadcasts.
+pub(crate) async fn set_upload_limit(s: &AppState, mb: u64) -> Result<(), ApiErr> {
+    if !(MIN_UPLOAD_MB..=MAX_UPLOAD_MB).contains(&mb) {
+        return Err(bad(&format!("Upload limit must be between 1 and {MAX_UPLOAD_MB} MB, or 0 for unlimited")));
+    }
+    db::set_config(&s.pool, "max_upload_mb", &mb.to_string()).await.map_err(|_| dberr())
 }
 
 pub const MAX_SERVER_NAME_CHARS: usize = 64;
@@ -501,7 +504,12 @@ fn disk_usage() -> Option<(u64, u64)> {
 /// how full the disk is.
 pub async fn storage(headers: HeaderMap, State(s): State<Arc<AppState>>) -> Result<Json<serde_json::Value>, ApiErr> {
     check_owner(&headers, &s)?;
-    let result = tokio::task::spawn_blocking(|| {
+    Ok(Json(storage_used().await?))
+}
+
+/// Shared with manage.rs.
+pub(crate) async fn storage_used() -> Result<serde_json::Value, ApiErr> {
+    tokio::task::spawn_blocking(|| {
         let (up_b, up_n) = dir_usage(std::path::Path::new("./uploads"));
         let (pf_b, pf_n) = dir_usage(std::path::Path::new("./pfps"));
         let (as_b, as_n) = dir_usage(std::path::Path::new("./server_assets"));
@@ -516,8 +524,7 @@ pub async fn storage(headers: HeaderMap, State(s): State<Arc<AppState>>) -> Resu
             "total": up_b + pf_b + as_b + db_b,
             "disk": disk,
         })
-    }).await.map_err(|_| dberr())?;
-    Ok(Json(result))
+    }).await.map_err(|_| dberr())
 }
 
 fn server_assets_dir() -> std::path::PathBuf {
@@ -723,6 +730,12 @@ pub async fn set_theme(
     Json(body): Json<SetThemeReq>,
 ) -> Result<Json<serde_json::Value>, ApiErr> {
     check_owner(&headers, &s)?;
+    change_theme(&s, body).await?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+/// Shared with manage.rs.
+pub(crate) async fn change_theme(s: &AppState, body: SetThemeReq) -> Result<(), ApiErr> {
     let norm = |c: Option<String>| -> Result<Option<String>, ApiErr> {
         match c.map(|c| c.trim().to_lowercase()).filter(|c| !c.is_empty()) {
             Some(c) if valid_hex(&c) => Ok(Some(c)),
@@ -736,8 +749,8 @@ pub async fn set_theme(
     t.blur = body.blur.min(100);
     t.dim = body.dim.min(90);
     save_theme(&s.pool, &t).await?;
-    broadcast_server_updated(&s, &["theme"]);
-    Ok(Json(serde_json::json!({ "ok": true })))
+    broadcast_server_updated(s, &["theme"]);
+    Ok(())
 }
 
 const THEME_BG_MAX_BYTES: usize = 8 << 20;
@@ -751,18 +764,24 @@ pub async fn upload_theme_bg(
     body: axum::body::Bytes,
 ) -> Result<Json<serde_json::Value>, ApiErr> {
     check_owner(&headers, &s)?;
+    let at = save_theme_bg(&s, &body).await?;
+    Ok(Json(serde_json::json!({ "ok": true, "bg_updated_at": at })))
+}
+
+/// Shared with manage.rs.
+pub(crate) async fn save_theme_bg(s: &AppState, body: &[u8]) -> Result<i64, ApiErr> {
     if body.len() > THEME_BG_MAX_BYTES {
         return Err(bad("Background must be 8 MB or smaller"));
     }
-    if !matches!(crate::pfp::image_mime(&body), Some("image/png") | Some("image/jpeg")) {
+    if !matches!(crate::pfp::image_mime(body), Some("image/png") | Some("image/jpeg")) {
         return Err(bad("Background must be a PNG or JPEG image"));
     }
-    tokio::fs::write(theme_bg_path(), &body).await.map_err(|_| bad("Could not save the background"))?;
+    tokio::fs::write(theme_bg_path(), body).await.map_err(|_| bad("Could not save the background"))?;
     let mut t = server_theme(&s.pool).await;
     t.bg_updated_at = chrono::Utc::now().timestamp_millis();
     save_theme(&s.pool, &t).await?;
-    broadcast_server_updated(&s, &["theme"]);
-    Ok(Json(serde_json::json!({ "ok": true, "bg_updated_at": t.bg_updated_at })))
+    broadcast_server_updated(s, &["theme"]);
+    Ok(t.bg_updated_at)
 }
 
 /// DELETE /api/admin/theme/background
@@ -771,12 +790,18 @@ pub async fn delete_theme_bg(
     State(s): State<Arc<AppState>>,
 ) -> Result<Json<serde_json::Value>, ApiErr> {
     check_owner(&headers, &s)?;
+    clear_theme_bg(&s).await?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+/// Shared with manage.rs.
+pub(crate) async fn clear_theme_bg(s: &AppState) -> Result<(), ApiErr> {
     let _ = tokio::fs::remove_file(theme_bg_path()).await;
     let mut t = server_theme(&s.pool).await;
     t.bg_updated_at = 0;
     save_theme(&s.pool, &t).await?;
-    broadcast_server_updated(&s, &["theme"]);
-    Ok(Json(serde_json::json!({ "ok": true })))
+    broadcast_server_updated(s, &["theme"]);
+    Ok(())
 }
 
 /// GET /api/server/theme/background — members (session token) and the
